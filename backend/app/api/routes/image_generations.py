@@ -33,7 +33,9 @@ from app.schemas.image_generation import (
 )
 from app.services.document_access import can_access_document
 from app.services.document_activity import touch_document
-from app.services.document_images import StoredDocumentImage, delete_tracked_document_image, store_tracked_document_image
+from app.services.document_images import (
+    StoredDocumentImage, delete_tracked_document_image, document_image_keys, store_tracked_document_image,
+)
 from app.services.document_versions import create_document_version
 from app.services.html_workspace import HtmlWorkspace, WorkspaceError
 from app.services.image_generation import (
@@ -209,6 +211,7 @@ async def create_document_image_generation(
             source_data, _ = await materialize_source_image(
                 payload.source_image_url,
                 storage=db.query(StorageConfig).first(),
+                authorized_keys=document_image_keys(db, document_id),
             )
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc

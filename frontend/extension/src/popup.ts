@@ -85,7 +85,11 @@ startButton.addEventListener('click', async () => {
 cancelButton.addEventListener('click', async () => {
   const response = await chrome.runtime.sendMessage({ type: 'layoutCapture:getState' }) as unknown
   if (isRecord(response) && isRecord(response.stored) && isRecord(response.stored.session)) {
-    await chrome.runtime.sendMessage({ type: 'layoutCapture:cancel', sessionId: response.stored.session.id })
+    const result = await chrome.runtime.sendMessage({ type: 'layoutCapture:cancel', sessionId: response.stored.session.id })
+    if (!result?.ok) {
+      setStatus('error', '未取消', '无法撤销采集', '采集可能已完成或过期。请返回系统确认。')
+      return
+    }
   }
   window.close()
 })

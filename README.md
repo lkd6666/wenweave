@@ -187,7 +187,7 @@ API Key、对象存储凭据、AppSecret、`.env`、数据库和 `backend/data/`
 - **文章链接导入与模仿排版**：普通公开 HTTPS 文章可直接解析；微信公众号页面在服务端验证失败时，需要 Chrome/Edge 排版采集助手。构建与安装见[排版采集助手部署说明](deploy/layout-capture-extension.md)。
 - **生产环境**：生产服务默认监听 `127.0.0.1:8001`，建议在 Nginx 后运行。详见[常规 Linux 部署](docs/DEPLOY_LINUX.md)或[宝塔面板部署](docs/DEPLOY_BAOTA.md)。
 - **小内存部署**：2 核 2 GiB 且应用、MySQL、SearXNG 同机时，建议单 Uvicorn worker，并显式将 Agent 并发设为全局 2、单用户 1；应用默认值为 10 / 3，不适合作为该环境的起点。配置与复测方法见[小内存性能说明](docs/PERFORMANCE_2G.md)。
-- **发布包**：可使用 [`scripts/package-release.ps1`](scripts/package-release.ps1) 构建包含前端静态资源、MySQL schema 和采集扩展的发布包；脚本要求工作区干净，并需要传入生产 HTTPS 来源。
+- **发布包**：生成加密私有备份前，请在发布脚本使用的 Python 环境中安装 `scripts/requirements-private-backup.txt`。可使用 [`scripts/package-release.ps1`](scripts/package-release.ps1) 构建包含前端静态资源、MySQL schema 和采集扩展的发布包；脚本要求工作区干净，并需要传入生产 HTTPS 来源。
 
 完整配置项及默认值请参阅 [后端环境变量示例](backend/.env.example)。
 

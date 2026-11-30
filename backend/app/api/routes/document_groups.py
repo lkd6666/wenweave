@@ -155,6 +155,8 @@ def delete_group(
 ) -> None:
     group = _get_accessible_group(db, group_id, current_user)
     documents = db.query(Document).filter(Document.group_id == group.id).all()
+    if documents and group.visibility_mode == VisibilityMode.RESTRICTED:
+        _ensure_group_visibility_manager(group, current_user)
     for document in documents:
         document.group_id = None
         touch_document(document, current_user.id)

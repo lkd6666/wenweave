@@ -30,11 +30,23 @@ describe('API error messages', () => {
 })
 
 describe('authenticated API requests', () => {
+  it('never retries a mutation if the refresh cookie belongs to another account', async () => {
+    useAuthStore.getState().setAuth('expired-token', user)
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'other-token', user_id: user.id + 1 })))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(api.post('/documents/12', { title: 'draft' })).rejects.toMatchObject({ status: 401 })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(useAuthStore.getState().token).toBe('expired-token')
+  })
+
   it('refreshes an expired access token once and retries the original request', async () => {
     useAuthStore.getState().setAuth('expired-access-token', user)
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ detail: '未登录或登录已过期' }), { status: 401 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'renewed-access-token' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'renewed-access-token', user_id: user.id }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
 
@@ -105,7 +117,7 @@ describe('authenticated upload progress', () => {
   it('refreshes an expired token, resets progress and retries the same files once', async () => {
     const body = setup()
     useAuthStore.setState({ token: 'old-token', user })
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ access_token: 'new-token' }), { status: 200 }))
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ access_token: 'new-token', user_id: user.id }), { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
     const onProgress = vi.fn()
     const pending = api.upload('/images', body, { onProgress })

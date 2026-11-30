@@ -95,7 +95,9 @@ class ImageGenerationApplicationTests(unittest.TestCase):
                 patch("app.services.image_generation.oss_client.get_object_bytes", return_value=b"png-bytes"),
                 patch("app.services.image_generation.local_uploads.inspect_image", return_value=image_info),
             ):
-                return await materialize_source_image(source_url, storage=storage)
+                return await materialize_source_image(
+                    source_url, storage=storage, authorized_keys={"yibanpaiban/20260808/original.png"}
+                )
 
         data, content_type = asyncio.run(run())
         self.assertEqual(data, b"png-bytes")

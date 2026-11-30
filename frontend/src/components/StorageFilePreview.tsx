@@ -1,3 +1,4 @@
+import { checkWordExpansion } from '../imports/wordArchiveLimits'
 import { useEffect, useRef, useState } from 'react'
 import { Alert, Empty, Segmented, Spin } from 'antd'
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
@@ -51,10 +52,13 @@ function DocxPreview({ filename, size, url }: Pick<StorageFilePreviewProps, 'fil
         const response = await fetch(url, { signal: controller.signal })
         if (!response.ok) throw new Error(`无法读取“${filename}”（HTTP ${response.status}）。`)
         const blob = await response.blob()
+        if (blob.size > 50 * 1024 * 1024) throw new Error('Word 文件超过 50 MiB 限制')
+        await checkWordExpansion(await blob.arrayBuffer())
         const { renderAsync } = await import('docx-preview')
         if (!active || !hostRef.current) return
         host.replaceChildren()
         await renderAsync(blob, host, host, {
+          renderAltChunks: false,
           inWrapper: true,
           breakPages: true,
           renderHeaders: true,

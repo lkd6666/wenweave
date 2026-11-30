@@ -8,12 +8,13 @@ from uuid import uuid4
 from fastapi import HTTPException
 from langchain_core.messages import AIMessage
 from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import app.models  # noqa: F401 - register referenced tables in the isolated database.
 from app.api.routes import chat, documents, image_generations
 from app.db.base import Base
+from app.models.app_runtime_lock import AppRuntimeLock
 from app.models.agent_run import AgentRun, AgentRunStatus
 from app.models.ai_model import AIModel
 from app.models.ai_provider import AIProvider, ProviderType
@@ -259,6 +260,9 @@ class ChatDocumentConflictTests(unittest.IsolatedAsyncioTestCase):
             'sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool,
         )
         Base.metadata.create_all(self.engine)
+        with Session(self.engine) as admission_db:
+            admission_db.add(AppRuntimeLock(name="agent-admission"))
+            admission_db.commit()
         self.Session = sessionmaker(bind=self.engine)
         self.manager = Mock(
             worker_id='conflict-test-worker',

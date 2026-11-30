@@ -534,16 +534,18 @@ def storage_object_key_for_url(config: StorageConfig, source: str) -> str | None
     return _source_url_key(config, source)
 
 
-def refresh_document_image_url(config: StorageConfig, source: str, expires: int = IMAGE_URL_EXPIRE_SECONDS) -> str:
+def refresh_document_image_url(
+    config: StorageConfig, source: str, expires: int = IMAGE_URL_EXPIRE_SECONDS, *, allowed_keys: set[str]
+) -> str:
     """Refresh a storage-backed image URL while leaving external images unchanged."""
     object_key = _source_url_key(config, source)
-    if not object_key:
+    if not object_key or object_key not in allowed_keys:
         return source
     return sign_read_url(config, object_key, max(1, int(expires)))
 
 
 def refresh_document_image_urls(
-    config: StorageConfig, document_htmls: list[str], expires: int = IMAGE_URL_EXPIRE_SECONDS
+    config: StorageConfig, document_htmls: list[str], expires: int = IMAGE_URL_EXPIRE_SECONDS, *, allowed_keys: set[str]
 ) -> tuple[list[str], int]:
     refreshed_htmls: list[str] = []
     object_keys: set[str] = set()
@@ -554,9 +556,11 @@ def refresh_document_image_urls(
         refreshed_html = html
         for source in parser.sources:
             object_key = _source_url_key(config, source)
-            if not object_key:
+            if not object_key or object_key not in allowed_keys:
                 continue
-            refreshed_html = refreshed_html.replace(source, refresh_document_image_url(config, source, expires))
+            refreshed_html = refreshed_html.replace(
+                source, refresh_document_image_url(config, source, expires, allowed_keys=allowed_keys)
+            )
             object_keys.add(object_key)
         refreshed_htmls.append(refreshed_html)
     return refreshed_htmls, len(object_keys)

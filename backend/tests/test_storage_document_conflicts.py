@@ -48,13 +48,13 @@ class StorageDocumentConflictTests(unittest.TestCase):
                            AgentRunStatus.WAITING_FOR_INPUT, AgentRunStatus.CANCELLING):
             self.db.get(AgentRun, 'run').status = run_status
             self.db.commit()
-            result = self.repair(lambda *_args: self.fail('active document must be skipped'))
+            result = self.repair(lambda *_args, **_kwargs: self.fail('active document must be skipped'))
             self.assertEqual(result.repaired_count, 0)
             self.assertIn('跳过 1', result.message)
             self.assertEqual(self.db.get(Document, 1).current_html, '<img src="/old.png">')
 
     def test_link_repair_keeps_edits_committed_during_refresh(self):
-        def refresh(*_args):
+        def refresh(*_args, **_kwargs):
             with Session(self.engine) as other:
                 other.get(Document, 1).current_html = '<p>newer manual edit</p>'
                 other.commit()
@@ -65,12 +65,12 @@ class StorageDocumentConflictTests(unittest.TestCase):
         self.assertEqual(self.db.get(Document, 1).current_html, '<p>newer manual edit</p>')
 
     def test_idle_document_link_repair_still_updates_html(self):
-        result = self.repair(lambda *_args: (['<img src="/repaired.png">'], 1))
+        result = self.repair(lambda *_args, **_kwargs: (['<img src="/repaired.png">'], 1))
         self.assertEqual(result.repaired_count, 1)
         self.assertEqual(self.db.get(Document, 1).current_html, '<img src="/repaired.png">')
 
     def test_link_repair_rechecks_a_run_started_during_refresh(self):
-        def refresh(*_args):
+        def refresh(*_args, **_kwargs):
             self.start_run(AgentRunStatus.RUNNING)
             return ['<img src="/repaired.png">'], 1
 

@@ -8,9 +8,9 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
-from app.core.security import ACCESS_TOKEN_TYPE, decode_access_token
+from app.core.security import decode_bearer_token
 from app.db.session import get_db
-from app.models.user import User, UserRole
+from app.models.user import RefreshSession, User, UserRole
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
 
@@ -24,20 +24,19 @@ def _resolve_current_user(token: Optional[str], db: Session) -> User:
     if not token:
         raise credentials_exception
     try:
-        payload = decode_access_token(token)
-        # Tokens issued before refresh support have no type and remain valid
-        # until they naturally expire. Refresh tokens cannot be Bearer tokens.
-        if payload.get("token_type", ACCESS_TOKEN_TYPE) != ACCESS_TOKEN_TYPE:
-            raise credentials_exception
-        user_id = payload.get("sub")
-        if user_id is None:
-            raise credentials_exception
-    except jwt.PyJWTError:
+        payload = decode_bearer_token(token)
+        user_id = int(payload["sub"])
+    except (jwt.PyJWTError, KeyError, TypeError, ValueError):
         raise credentials_exception
 
-    user = db.get(User, int(user_id))
+    user = db.get(User, user_id)
     if user is None or not user.is_active:
         raise credentials_exception
+    session_id = payload.get("sid")
+    if session_id is not None:
+        session = db.get(RefreshSession, session_id)
+        if session is None or session.user_id != user_id:
+            raise credentials_exception
     return user
 
 

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.core.config import get_settings
-from app.core.security import decode_access_token, decode_refresh_token
+from app.core.security import decode_bearer_token, decode_refresh_token
 from app.db.session import SessionLocal
 from app.models.ai_model import AIModel
 from app.models.ai_provider import AIProvider
@@ -133,25 +133,13 @@ def _is_trusted_proxy(address: str, networks: Iterable[ipaddress.IPv4Network | i
     return any(parsed.version == network.version and parsed in network for network in networks)
 
 
-def _forwarded_addresses(value: str) -> list[str]:
-    addresses: list[str] = []
-    for entry in value.split(","):
-        for parameter in entry.split(";"):
-            key, separator, raw_value = parameter.strip().partition("=")
-            if separator and key.lower() == "for":
-                parsed = _parse_ip(raw_value)
-                if parsed:
-                    addresses.append(parsed)
-    return addresses
-
-
 def _proxy_chain_client(
     addresses: list[str], peer: str, networks: Iterable[ipaddress.IPv4Network | ipaddress.IPv6Network]
 ) -> str:
     for address in reversed([*addresses, peer]):
         if not _is_trusted_proxy(address, networks):
             return address
-    return addresses[0] if addresses else peer
+    return peer
 
 
 def resolve_client_ip(request: Request, trusted_proxy_cidrs: Iterable[str] | None = None) -> str:
@@ -169,14 +157,6 @@ def resolve_client_ip(request: Request, trusted_proxy_cidrs: Iterable[str] | Non
     if not networks or not _is_trusted_proxy(peer, networks):
         return peer
 
-    for header in ("cf-connecting-ip", "true-client-ip"):
-        candidate = _parse_ip(request.headers.get(header))
-        if candidate:
-            return candidate
-
-    forwarded = _forwarded_addresses(request.headers.get("forwarded", ""))
-    if forwarded:
-        return _proxy_chain_client(forwarded, peer, networks)
     forwarded_for = [_parse_ip(item) for item in request.headers.get("x-forwarded-for", "").split(",")]
     forwarded_for = [item for item in forwarded_for if item]
     return _proxy_chain_client(forwarded_for, peer, networks)
@@ -405,7 +385,7 @@ def _actor_snapshot(authorization: str) -> tuple[int | None, str, str]:
     if not authorization.startswith("Bearer "):
         return None, "", ""
     try:
-        payload = decode_access_token(authorization[7:].strip())
+        payload = decode_bearer_token(authorization[7:].strip())
         user_id = int(payload.get("sub"))
     except Exception:  # noqa: BLE001 - invalid credentials must never break a request audit.
         return None, "", ""
@@ -493,11 +473,12 @@ async def capture_request_context(
         return None
     # Starlette caches request.body(), so downstream FastAPI validation can read it normally.
     content_type = request.headers.get("content-type", "").lower()
-    if content_type.startswith("application/json") or content_type.startswith("application/x-www-form-urlencoded"):
-        try:
-            await request.body()
-        except Exception:  # noqa: BLE001
-            pass
+    length = request.headers.get("content-length", "")
+    if (
+        length.isascii() and length.isdecimal() and len(length) <= 20 and int(length) <= 64 * 1024
+        and content_type.startswith(("application/json", "application/x-www-form-urlencoded"))
+    ):
+        await request.body()
     details = _safe_request_details(request)
     # Pool checkout and synchronous SQL can wait. Let the event loop continue
     # running requests and dependency cleanup while these snapshots are read.

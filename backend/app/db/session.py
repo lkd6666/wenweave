@@ -18,6 +18,7 @@ pool_args = (
     if settings.DATABASE_URL.startswith("sqlite")
     else {
         "pool_size": settings.DATABASE_POOL_SIZE,
+        "isolation_level": "READ COMMITTED",
         "max_overflow": settings.DATABASE_MAX_OVERFLOW,
     }
 )

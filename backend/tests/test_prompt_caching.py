@@ -10,7 +10,7 @@ import asyncio
 import unittest
 from unittest import mock
 
-from langchain_anthropic import ChatAnthropic
+from app.services.anthropic_compatible_chat_model import AnthropicCompatibleChatModel as ChatAnthropic
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
 

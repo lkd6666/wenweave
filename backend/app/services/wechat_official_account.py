@@ -19,6 +19,8 @@ from typing import Any, BinaryIO
 from urllib.parse import urljoin, urlsplit
 
 import httpx
+
+from app.services.external_fetch import PublicFetchError, stream_pinned_get
 from bs4 import BeautifulSoup
 from PIL import Image, ImageOps, UnidentifiedImageError
 
@@ -221,13 +223,13 @@ class WeChatOfficialAccountClient:
             cls._token_cache.clear()
 
     async def test_account(self, account: WeChatAccount) -> None:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0), follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0), follow_redirects=False, trust_env=False) as client:
             await self._access_token(client, account)
 
     async def download_cover(
         self, source_url: str, *, trusted_image_hosts: set[str] | None = None
     ) -> CoverImage:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0), follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0), follow_redirects=False, trust_env=False) as client:
             payload = await self._download_image(
                 client,
                 source_url,
@@ -328,7 +330,7 @@ class WeChatOfficialAccountClient:
         last_error: WeChatApiError | None = None
         for attempt in range(2):
             try:
-                async with httpx.AsyncClient(timeout=httpx.Timeout(35.0), follow_redirects=False) as client:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(35.0), follow_redirects=False, trust_env=False) as client:
                     token = await self._access_token(client, account, force_refresh=attempt > 0)
                     targets: list[DraftTarget] = []
                     offset = 0
@@ -375,7 +377,7 @@ class WeChatOfficialAccountClient:
         last_error: WeChatApiError | None = None
         for attempt in range(2):
             try:
-                async with httpx.AsyncClient(timeout=httpx.Timeout(35.0), follow_redirects=False) as client:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(35.0), follow_redirects=False, trust_env=False) as client:
                     token = await self._access_token(client, account, force_refresh=attempt > 0)
                     payload = await self._wechat_json(
                         client,
@@ -424,7 +426,7 @@ class WeChatOfficialAccountClient:
         last_error: WeChatApiError | None = None
         for attempt in range(2):
             try:
-                async with httpx.AsyncClient(timeout=httpx.Timeout(35.0), follow_redirects=False) as client:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(35.0), follow_redirects=False, trust_env=False) as client:
                     await self._report_progress(progress_callback, "token", 42, "正在获取公众号 access_token…")
                     token = await self._access_token(client, account, force_refresh=attempt > 0)
                     await self._report_progress(progress_callback, "token", 47, "公众号授权已确认，开始处理正文图片…")
@@ -1099,9 +1101,9 @@ class WeChatOfficialAccountClient:
     ) -> ImagePayload:
         url = source_url.strip()
         for _ in range(MAX_REDIRECTS + 1):
-            await self._validate_public_url(url, trusted_image_hosts=trusted_image_hosts)
+            addresses = await self._validate_public_url(url, trusted_image_hosts=trusted_image_hosts)
             try:
-                async with client.stream("GET", url) as response:
+                async with stream_pinned_get(client, url, addresses) as response:
                     if response.is_redirect:
                         location = response.headers.get("location")
                         if not location:
@@ -1138,7 +1140,7 @@ class WeChatOfficialAccountClient:
                     except BaseException:
                         stream.close()
                         raise
-            except httpx.HTTPError as exc:
+            except (httpx.HTTPError, PublicFetchError) as exc:
                 raise WeChatApiError(f"下载{label}失败：{_redact_sensitive_text(str(exc))}") from exc
             filename = PurePosixPath(urlsplit(url).path).name or f"image{IMAGE_EXTENSIONS[content_type]}"
             if not filename.lower().endswith(IMAGE_EXTENSIONS[content_type]):
@@ -1153,7 +1155,7 @@ class WeChatOfficialAccountClient:
         raise WeChatApiError(f"{label}重定向次数过多")
 
     @staticmethod
-    async def _validate_public_url(value: str, *, trusted_image_hosts: set[str] | None = None) -> None:
+    async def _validate_public_url(value: str, *, trusted_image_hosts: set[str] | None = None) -> tuple[str, ...]:
         parsed = urlsplit(value)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
             raise WeChatApiError("图片地址必须是公开的 http:// 或 https:// URL")
@@ -1174,12 +1176,14 @@ class WeChatOfficialAccountClient:
         for address in addresses:
             try:
                 parsed_address = ipaddress.ip_address(address)
-                if not parsed_address.is_global and not WeChatOfficialAccountClient._is_trusted_oss_benchmark_address(
+                public = parsed_address.is_global and not parsed_address.is_multicast and not parsed_address.is_reserved
+                if not public and not WeChatOfficialAccountClient._is_trusted_oss_benchmark_address(
                     hostname, parsed_address, trusted_hosts
                 ):
                     raise WeChatApiError("图片地址不能指向内网或本机地址")
             except ValueError as exc:
                 raise WeChatApiError("图片地址解析结果无效") from exc
+        return tuple(dict.fromkeys(item[4][0] for item in resolved))
 
     @staticmethod
     def _is_trusted_oss_benchmark_address(

@@ -33,6 +33,9 @@ class ImageGenerationTimeoutTests(unittest.TestCase):
 
     def test_timeout_is_persisted_and_returned_in_payload(self) -> None:
         db = MagicMock()
+        db.query.return_value.filter_by.return_value.update.return_value = 1
+        db.query.return_value.filter.return_value.count.return_value = 0
+        db.query.return_value.filter.return_value.filter.return_value.count.return_value = 0
         generation = create_generation(
             db,
             document_id=1,

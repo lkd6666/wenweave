@@ -1,3 +1,4 @@
+import { checkWordExpansion } from '../imports/wordArchiveLimits'
 import type { ParsedImport, ParsedImportAsset } from '../imports/types'
 import { readWordImageOccurrences } from '../imports/docxCropMetadata'
 import { applyWordImportFormatting, readWordImportFormatting } from '../imports/wordImportFormatting'
@@ -81,6 +82,7 @@ function wordImageTransformAspectRatio(occurrence: Awaited<ReturnType<typeof rea
 }
 
 async function parseWord(buffer: ArrayBuffer): Promise<ParsedImport> {
+  await checkWordExpansion(buffer)
   report(16, '正在读取 Word 正文与图片…')
   const [occurrences, formatting, imported] = await Promise.all([
     readWordImageOccurrences(buffer),

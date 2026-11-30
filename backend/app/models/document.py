@@ -27,6 +27,15 @@ class DocumentSourceType(str, enum.Enum):
     WEB = "web"
 
 
+class DocumentImageGrant(Base):
+    __tablename__ = "document_image_grants"
+
+    document_id: Mapped[int] = mapped_column(
+        ID_TYPE, ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True
+    )
+    object_key: Mapped[str] = mapped_column(String(512), primary_key=True)
+
+
 class Document(Base):
     __tablename__ = "documents"
 

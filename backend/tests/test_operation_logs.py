@@ -246,7 +246,7 @@ class OperationLogTests(unittest.TestCase):
         cidrs = ["10.0.0.0/8"]
         self.assertEqual(resolve_client_ip(trusted, cidrs), "198.51.100.8")
         self.assertEqual(resolve_client_ip(untrusted, cidrs), "203.0.113.9")
-        self.assertEqual(resolve_client_ip(cloudflare, cidrs), "2001:db8::8")
+        self.assertEqual(resolve_client_ip(cloudflare, cidrs), "10.0.0.10")
 
     def test_resolves_client_ip_through_cdn_waf_and_nginx(self) -> None:
         request = Request(

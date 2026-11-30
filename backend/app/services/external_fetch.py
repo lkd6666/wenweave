@@ -7,6 +7,7 @@ import binascii
 import ipaddress
 import re
 import socket
+from contextlib import asynccontextmanager
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
@@ -88,9 +89,12 @@ def normalize_public_https_url(raw_url: str, *, allow_http: bool = False) -> str
         ip = ipaddress.ip_address(host)
     except ValueError:
         ip = None
-    if ip is not None and not ip.is_global:
+    if ip is not None and (not ip.is_global or ip.is_multicast or ip.is_reserved):
         raise PublicFetchError("不允许访问本机或内网地址")
-    return urlunsplit((scheme, host, parsed.path or "/", parsed.query, ""))
+    authority = f"[{host}]" if ":" in host else host
+    if port is not None:
+        authority = f"{authority}:{port}"
+    return urlunsplit((scheme, authority, parsed.path or "/", parsed.query, ""))
 
 
 def _is_allowed_address(host: str, address: str, trusted_proxy_hosts: frozenset[str] = frozenset()) -> bool:
@@ -98,7 +102,7 @@ def _is_allowed_address(host: str, address: str, trusted_proxy_hosts: frozenset[
         parsed_address = ipaddress.ip_address(address)
     except ValueError:
         return False
-    if parsed_address.is_global:
+    if parsed_address.is_global and not parsed_address.is_multicast and not parsed_address.is_reserved:
         return True
     hostname = host.lower().rstrip(".")
     return (
@@ -108,7 +112,7 @@ def _is_allowed_address(host: str, address: str, trusted_proxy_hosts: frozenset[
     )
 
 
-async def ensure_public_host(url: str, *, trusted_proxy_hosts: frozenset[str] = frozenset()) -> None:
+async def ensure_public_host(url: str, *, trusted_proxy_hosts: frozenset[str] = frozenset()) -> tuple[str, ...]:
     parsed = urlsplit(url)
     host = parsed.hostname
     if not host:
@@ -122,9 +126,9 @@ async def ensure_public_host(url: str, *, trusted_proxy_hosts: frozenset[str] = 
     except ValueError:
         literal_ip = None
     if literal_ip is not None:
-        if not literal_ip.is_global:
+        if not literal_ip.is_global or literal_ip.is_multicast or literal_ip.is_reserved:
             raise PublicFetchError("不允许访问本机或内网地址")
-        return
+        return (str(literal_ip),)
     try:
         records = await asyncio.get_running_loop().getaddrinfo(
             host, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP
@@ -134,6 +138,32 @@ async def ensure_public_host(url: str, *, trusted_proxy_hosts: frozenset[str] = 
     addresses = {record[4][0] for record in records}
     if not addresses or any(not _is_allowed_address(host, address, trusted_proxy_hosts) for address in addresses):
         raise PublicFetchError("链接指向了不允许访问的网络地址")
+    return tuple(dict.fromkeys(record[4][0] for record in records))
+
+
+@asynccontextmanager
+async def stream_pinned_get(client: httpx.AsyncClient, url: str, addresses: tuple[str, ...], *, headers=None):
+    origin = httpx.URL(url)
+    response = None
+    for address in addresses:
+        # Prevent reuse across distinct TLS hostnames resolved to the same address.
+        request = client.build_request("GET", origin.copy_with(host=address), headers=headers)
+        request.headers["Host"] = origin.netloc.decode("ascii")
+        request.headers["Connection"] = "close"
+        request.headers.pop("Cookie", None)
+        request.extensions["sni_hostname"] = origin.raw_host.decode("ascii")
+        try:
+            response = await client.send(request, stream=True, auth=None, follow_redirects=False)
+            break
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            if address == addresses[-1]:
+                raise
+    if response is None:
+        raise PublicFetchError("无法解析链接域名")
+    try:
+        yield response
+    finally:
+        await response.aclose()
 
 
 async def fetch_public_html(raw_url: str) -> tuple[str, str]:
@@ -150,13 +180,13 @@ async def _fetch_public_html_once(raw_url: str) -> tuple[str, str]:
     timeout = httpx.Timeout(FETCH_TIMEOUT_SECONDS, connect=FETCH_TIMEOUT_SECONDS)
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False, headers=headers) as client:
         for redirect_count in range(MAX_REDIRECTS + 1):
-            await ensure_public_host(current_url)
+            addresses = await ensure_public_host(current_url)
             request_headers = dict(headers)
             host = urlsplit(current_url).hostname or ""
             if host == "mp.weixin.qq.com" or host.endswith(".mp.weixin.qq.com"):
                 request_headers["Referer"] = "https://mp.weixin.qq.com/"
             try:
-                async with client.stream("GET", current_url, headers=request_headers) as response:
+                async with stream_pinned_get(client, current_url, addresses, headers=request_headers) as response:
                     if response.status_code in {301, 302, 303, 307, 308}:
                         location = response.headers.get("location")
                         if not location or redirect_count >= MAX_REDIRECTS:
@@ -226,15 +256,18 @@ async def _fetch_public_image_once(
     )
     current_url = normalize_public_https_url(urljoin(canonical_url or "", source), allow_http=allow_http)
     for redirect_count in range(MAX_REDIRECTS + 1):
-        await ensure_public_host(current_url, trusted_proxy_hosts=trusted_hosts)
+        addresses = await ensure_public_host(current_url, trusted_proxy_hosts=trusted_hosts)
         headers = {
             **browser_headers(),
             "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
         }
         if canonical_url:
-            headers["Referer"] = canonical_url
+            source_url = httpx.URL(canonical_url)
+            destination = httpx.URL(current_url)
+            if (source_url.scheme, source_url.host, source_url.port) == (destination.scheme, destination.host, destination.port):
+                headers["Referer"] = str(source_url.copy_with(fragment=None))
         try:
-            async with client.stream("GET", current_url, headers=headers) as response:
+            async with stream_pinned_get(client, current_url, addresses, headers=headers) as response:
                 if response.status_code in {301, 302, 303, 307, 308}:
                     location = response.headers.get("location")
                     if not location or redirect_count >= MAX_REDIRECTS:

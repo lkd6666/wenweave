@@ -1,3 +1,4 @@
+import { checkWordExpansion } from '../imports/wordArchiveLimits'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Modal, Spin, Typography } from 'antd'
 import { DownloadOutlined } from '@ant-design/icons'
@@ -42,10 +43,13 @@ function DocxSourcePreview({ source }: { source: DocumentSourceAccess }) {
         const response = await fetch(source.url)
         if (!response.ok) throw new Error('无法读取 Word 原文件')
         const blob = await response.blob()
+        if (blob.size > 50 * 1024 * 1024) throw new Error('Word 文件超过 50 MiB 限制')
+        await checkWordExpansion(await blob.arrayBuffer())
         const { renderAsync } = await import('docx-preview')
         if (!active || !hostRef.current) return
         host.replaceChildren()
         await renderAsync(blob, hostRef.current, hostRef.current, {
+          renderAltChunks: false,
           inWrapper: true,
           breakPages: true,
           renderHeaders: true,

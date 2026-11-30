@@ -17,12 +17,13 @@ from bs4 import BeautifulSoup, Tag
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import get_settings
-from app.models.document import Document, DocumentSourceType
+from app.models.document import Document, DocumentImageGrant, DocumentSourceType
 from app.models.document_version import DocumentVersionSource
 from app.models.web_article_import import WebArticleImport, WebArticleImportAsset, WebArticleImportStatus
+from app.models.storage_config import StorageConfig
 from app.models.user import User
 from app.models.layout_capture_session import LayoutCaptureSession
-from app.services import local_uploads
+from app.services import local_uploads, oss_client
 from app.services.browser_capture import (
     CAPTURE_PURPOSE_WEB_ARTICLE_IMPORT,
     BrowserCaptureError,
@@ -825,6 +826,12 @@ def complete_web_article_import(import_id: str, current_user: User, db: Session)
     )
     db.add(document)
     db.flush()
+    storage = db.query(StorageConfig).first()
+    if storage is not None:
+        for url in urls.values():
+            key = oss_client.storage_object_key_for_url(storage, url)
+            if key:
+                db.add(DocumentImageGrant(document_id=document.id, object_key=key))
     ensure_default_chat_session(db, document.id)
     create_document_version(db, document, current_user.id, DocumentVersionSource.INITIAL, "链接导入")
     import_session.status = WebArticleImportStatus.COMPLETED

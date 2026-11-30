@@ -1302,6 +1302,8 @@ def update_document(
     if "group_id" in payload.model_fields_set and document.group_id != payload.group_id:
         old_group = document.group
         new_group = _get_accessible_group(db, payload.group_id, current_user) if payload.group_id is not None else None
+        if old_group and old_group.visibility_mode == VisibilityMode.RESTRICTED:
+            _ensure_document_visibility_manager(document, current_user)
         document.group = new_group
         if old_group:
             touch_group(old_group, current_user.id)
@@ -1539,7 +1541,9 @@ async def upload_document_image(
         data = await file.read(MAX_REPLACEMENT_IMAGE_SIZE + 1)
         if len(data) > MAX_REPLACEMENT_IMAGE_SIZE:
             raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="图片不能超过 10MB")
-        return DocumentImageUpload(url=store_document_image(db, data))
+        url = store_document_image(db, data, document_id=document_id)
+        db.commit()
+        return DocumentImageUpload(url=url)
     except HTTPException:
         raise
     except DocumentImageStorageError as exc:
@@ -1569,7 +1573,9 @@ async def upload_wechat_cover(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="公众号封面仅支持 JPG、PNG、GIF 或 BMP 图片",
             )
-        return WeChatCoverUpload(url=store_document_image(db, data, f"wechat-cover.{image.extension}"))
+        url = store_document_image(db, data, f"wechat-cover.{image.extension}", document_id=document_id)
+        db.commit()
+        return WeChatCoverUpload(url=url)
     except HTTPException:
         raise
     except local_uploads.LocalUploadError as exc:

@@ -125,19 +125,11 @@ def create_browser_capture_session(
     return capture_session, token
 
 
-def load_browser_capture_session(
-    db: Session,
-    capture_id: str,
-    capture_token: str,
-    captured_url: str,
-    purpose: str,
+def validate_browser_capture_grant(
+    db: Session, capture_id: str, capture_token: str, purpose: str, *, lock: bool = False
 ) -> LayoutCaptureSession:
-    capture_session = (
-        db.query(LayoutCaptureSession)
-        .filter(LayoutCaptureSession.id == capture_id)
-        .with_for_update()
-        .one_or_none()
-    )
+    query = db.query(LayoutCaptureSession).filter(LayoutCaptureSession.id == capture_id)
+    capture_session = (query.with_for_update() if lock else query).one_or_none()
     supplied_hash = hashlib.sha256(capture_token.encode("utf-8")).hexdigest()
     if capture_session is None or not hmac.compare_digest(capture_session.token_hash, supplied_hash):
         raise BrowserCaptureExpiredError("浏览器采集会话不存在或令牌无效")
@@ -147,10 +139,24 @@ def load_browser_capture_session(
         raise BrowserCaptureExpiredError("浏览器采集会话已使用，请重新发起抓取")
     if _as_utc(capture_session.expires_at) <= _utcnow():
         raise BrowserCaptureExpiredError("浏览器采集会话已过期，请重新发起抓取")
+    return capture_session
+
+
+def load_browser_capture_session(
+    db: Session, capture_id: str, capture_token: str, captured_url: str, purpose: str
+) -> LayoutCaptureSession:
+    capture_session = validate_browser_capture_grant(db, capture_id, capture_token, purpose, lock=True)
     normalized_url = normalize_wechat_article_url(captured_url)
     if normalized_url is None or normalized_url != capture_session.canonical_url:
         raise BrowserCaptureError("浏览器当前文章与待采集链接不一致")
     return capture_session
+
+
+def cancel_browser_capture_grant(db: Session, capture_id: str, token: str, purpose: str) -> None:
+    session = validate_browser_capture_grant(db, capture_id, token, purpose, lock=True)
+    # A canceled grant becomes unusable immediately and is removed by the existing cleanup.
+    session.expires_at = _utcnow()
+    db.commit()
 
 
 def complete_browser_capture_session(capture_session: LayoutCaptureSession) -> None:

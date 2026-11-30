@@ -31,7 +31,10 @@ if [ -f .env ]; then
 fi
 
 cp "$SETTINGS_FILE" "$BACKUP_FILE"
-sed "s/replace-with-a-random-64-character-secret/$SECRET/" "$TEMPLATE_FILE" > "$NEXT_FILE"
+# sed reads the substitution program from stdin, keeping the key out of argv.
+umask 077
+printf 's/replace-with-a-random-64-character-secret/%s/\n' "$SECRET" |
+  sed -f - "$TEMPLATE_FILE" > "$NEXT_FILE"
 chmod 600 "$NEXT_FILE"
 mv "$NEXT_FILE" "$SETTINGS_FILE"
 

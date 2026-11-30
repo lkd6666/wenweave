@@ -7,6 +7,9 @@ from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
+from app.models.document import DocumentImageGrant
+from app.models.document_import import DocumentImport, DocumentImportAsset, DocumentImportStatus
+from app.models.image_generation import GeneratedImageAsset, ImageGeneration, ImageLibraryAsset
 from app.models.storage_config import StorageConfig
 from app.services import local_uploads, oss_client
 
@@ -25,6 +28,21 @@ class StoredDocumentImage:
     storage_mode: str
 
 
+def document_image_keys(db: Session, document_id: int) -> set[str]:
+    uploaded = db.query(DocumentImageGrant.object_key).filter_by(document_id=document_id)
+    imported = db.query(DocumentImportAsset.object_key).join(DocumentImport).filter(
+        DocumentImport.document_id == document_id, DocumentImport.status == DocumentImportStatus.COMPLETED
+    )
+    generated = db.query(GeneratedImageAsset.object_key).join(ImageGeneration).filter(
+        ImageGeneration.document_id == document_id, GeneratedImageAsset.storage_mode == "oss"
+    )
+    library = db.query(ImageLibraryAsset.object_key).filter(
+        ImageLibraryAsset.document_id == document_id, ImageLibraryAsset.storage_mode == "oss",
+        ImageLibraryAsset.deleted_at.is_(None),
+    )
+    return {key for query in (uploaded, imported, generated, library) for (key,) in query}
+
+
 def _storage_if_configured(db: Session) -> StorageConfig | None:
     storage = db.query(StorageConfig).first()
     if not storage or not storage.endpoint or not storage.access_key_id or not storage.access_key_secret_encrypted or not storage.bucket:
@@ -32,7 +50,9 @@ def _storage_if_configured(db: Session) -> StorageConfig | None:
     return storage
 
 
-def store_document_image(db: Session, data: bytes, filename: str = "image") -> str:
+def store_document_image(db: Session, data: bytes, filename: str = "image", *, document_id: int | None = None) -> str:
+    if document_id is not None:
+        return store_tracked_document_image(db, data, filename, document_id=document_id).url
     """Validate and persist image bytes using the configured durable backend."""
     if len(data) > MAX_DOCUMENT_IMAGE_BYTES:
         raise DocumentImageStorageError("图片不能超过 10MB")
@@ -49,7 +69,9 @@ def store_document_image(db: Session, data: bytes, filename: str = "image") -> s
         raise DocumentImageStorageError(str(exc)) from exc
 
 
-def store_tracked_document_image(db: Session, data: bytes, filename: str = "image") -> StoredDocumentImage:
+def store_tracked_document_image(
+    db: Session, data: bytes, filename: str = "image", *, document_id: int | None = None
+) -> StoredDocumentImage:
     """Persist one article image and retain enough metadata for compensation."""
     if len(data) > MAX_DOCUMENT_IMAGE_BYTES:
         raise DocumentImageStorageError("图片不能超过 10MB")
@@ -66,6 +88,8 @@ def store_tracked_document_image(db: Session, data: bytes, filename: str = "imag
             )
         object_key = f"yibanpaiban/{datetime.now(timezone.utc):%Y%m%d}/{uuid4().hex}.{image.extension}"
         oss_client.put_object_bytes(storage, object_key, data, image.content_type)
+        if document_id is not None:
+            db.add(DocumentImageGrant(document_id=document_id, object_key=object_key))
         return StoredDocumentImage(
             url=oss_client.sign_read_url(storage, object_key, oss_client.IMAGE_URL_EXPIRE_SECONDS),
             object_key=object_key,

@@ -67,7 +67,8 @@ class LayoutPasteTests(unittest.IsolatedAsyncioTestCase):
         source = '<p>正文<img src="https://images.example/photo.png"><img src="https://images.example/photo.png"></p><section style="background-image:url(//images.example/bg.png)">背景</section><svg><image href="http://images.example/svg.png"></image></svg>'
         requests = []
         def handler(request):
-            requests.append(str(request.url))
+            self.assertEqual(request.url.host, "93.184.216.34")
+            requests.append(str(request.url.copy_with(host=request.headers["host"])))
             self.assertNotIn('cookie', request.headers)
             self.assertNotIn('authorization', request.headers)
             return httpx.Response(200, content=PNG)
@@ -97,7 +98,8 @@ class LayoutPasteTests(unittest.IsolatedAsyncioTestCase):
         source = '<p>保留正文</p>' + ''.join(f'<img src="{url}">' for url in urls)
         requests = []
         def handler(request):
-            requests.append(str(request.url))
+            self.assertEqual(request.url.host, "93.184.216.34")
+            requests.append(str(request.url.copy_with(host=request.headers["host"])))
             if request.url.path == '/redirect':
                 return httpx.Response(302, headers={'location': 'https://127.0.0.1/secret'})
             if request.url.path == '/missing.png':

@@ -473,14 +473,34 @@ class OfficialComplianceEngine:
         return self._event_loop.run_until_complete(check)
 
     async def _evaluate_on_browser(self, html: str) -> ComplianceReport:
-        page: Any | None = None
+        context: Any | None = None
         try:
-            page = await self._browser.new_page(viewport={"width": 677, "height": 800})
+            context = await self._browser.new_context(
+                viewport={"width": 677, "height": 800}, offline=True, service_workers="block"
+            )
+            await context.route("**/*", lambda route: route.abort())
+            page = await context.new_page()
             await page.add_script_tag(content=self._bundle_source)
             raw = await page.evaluate(
                 """async (articleHtml) => {
+                    const policy = document.createElement('meta');
+                    policy.httpEquiv = 'Content-Security-Policy';
+                    policy.content = "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'";
+                    document.head.append(policy);
                     const container = document.createElement('div');
-                    container.innerHTML = articleHtml;
+                    const inert = document.createElement('template');
+                    inert.innerHTML = articleHtml;
+                    for (const node of inert.content.querySelectorAll('script, iframe, object, embed, link, meta, base')) {
+                        node.remove();
+                    }
+                    for (const node of inert.content.querySelectorAll('*')) {
+                        for (const attribute of [...node.attributes]) {
+                            if (attribute.localName.toLowerCase().startsWith('on')) {
+                                node.removeAttributeNode(attribute);
+                            }
+                        }
+                    }
+                    container.append(inert.content);
                     return await window.VerifyArticleStructure.verifyArticleStructure(container);
                 }""",
                 html,
@@ -489,9 +509,9 @@ class OfficialComplianceEngine:
                 raise RuntimeError("官方引擎返回了无效结果")
             return _parse_result(raw)
         finally:
-            if page is not None:
+            if context is not None:
                 try:
-                    await page.close()
+                    await context.close()
                 except Exception:
                     # A closed/crashed browser can make page.close() throw
                     # after a successful evaluation. The next attempt above

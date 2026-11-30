@@ -148,10 +148,11 @@ def search_files_source(files: list[SourceFile], query: str, *, budget: int = 40
     return result
 
 
-def apply_replacements(content: str, edits: list[dict]) -> tuple[str, dict]:
+def apply_replacements(content: str, edits: list[dict], *, max_bytes: int = 10 * 1024 * 1024) -> tuple[str, dict]:
     if not edits:
         raise WorkspaceError("至少需要一条源码修改")
     ranges: list[tuple[int, int, str]] = []
+    projected_bytes = len(content.encode('utf-8'))
     for index, edit in enumerate(edits, 1):
         if not isinstance(edit, dict) or not isinstance(edit.get("old_text"), str) or not isinstance(edit.get("new_text"), str):
             raise WorkspaceError(f"第 {index} 条修改必须提供 old_text 和 new_text 字符串")
@@ -166,12 +167,24 @@ def apply_replacements(content: str, edits: list[dict]) -> tuple[str, dict]:
                 raise WorkspaceError("插入操作必须指定相同的 start 和 end")
             matches = [(start, end)]
         else:
-            matches = [(start + m.start(), start + m.end()) for m in re.finditer(re.escape(old), content[start:end])]
+            matches = []
+            replace_all = edit.get("replace_all", False)
+            for match in re.compile(re.escape(old)).finditer(content, start, end):
+                matches.append(match.span())
+                if not replace_all and len(matches) == 2:
+                    break
+                if len(matches) + len(ranges) > 10_000:
+                    raise WorkspaceError("单次源码修改最多允许 10000 处匹配")
         if not matches or (len(matches) != 1 and not edit.get("replace_all", False)):
             raise WorkspaceError(f"第 {index} 条原文匹配数量为 {len(matches)}，未写入任何修改",
                                  {"edit": index, "match_count": len(matches), "locations": matches[:8],
                                   "suggestion": "重新搜索源码，缩小 start/end 范围或明确使用 replace_all。"})
+        projected_bytes += len(matches) * (len(new.encode("utf-8")) - len(old.encode("utf-8")))
         ranges.extend((left, right, new) for left, right in matches)
+        if len(ranges) > 10_000:
+            raise WorkspaceError("单次源码修改最多允许 10000 处匹配")
+    if projected_bytes > max_bytes:
+        raise WorkspaceError("源码修改结果超过正文大小限制")
     return splice_source(content, ranges)
 
 

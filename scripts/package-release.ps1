@@ -5,7 +5,6 @@ param(
     [string]$OutputRoot = '',
     [string]$PythonExecutable = '',
     [string]$MySqlDumpPath = '',
-    [string]$SevenZipPath = '',
     [string]$PrivateArchivePasswordEnvironmentVariable = '',
     [string]$LayoutCaptureAppOrigin = $env:LAYOUT_CAPTURE_APP_ORIGIN,
     [ValidatePattern('^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){0,3}$')]
@@ -21,6 +20,12 @@ if (-not $OutputRoot) {
     $OutputRoot = Join-Path (Split-Path -Parent $repoRoot) 'yibanpaiban-artifacts'
 }
 $OutputRoot = [System.IO.Path]::GetFullPath($OutputRoot)
+
+$archivePasswordFromEnvironment = $null
+if ($PrivateArchivePasswordEnvironmentVariable) {
+    $archivePasswordFromEnvironment = [Environment]::GetEnvironmentVariable($PrivateArchivePasswordEnvironmentVariable, 'Process')
+    [Environment]::SetEnvironmentVariable($PrivateArchivePasswordEnvironmentVariable, $null, 'Process')
+}
 
 if ([string]::IsNullOrWhiteSpace($LayoutCaptureAppOrigin)) {
     throw 'A production HTTPS application origin is required. Pass -LayoutCaptureAppOrigin or set LAYOUT_CAPTURE_APP_ORIGIN.'
@@ -76,7 +81,7 @@ function Get-PlainTextPassword {
 function Get-ArchivePassword {
     param([string]$EnvironmentVariable)
     if ($EnvironmentVariable) {
-        $value = [Environment]::GetEnvironmentVariable($EnvironmentVariable, 'Process')
+        $value = $archivePasswordFromEnvironment
         if ([string]::IsNullOrWhiteSpace($value) -or $value.Length -lt 12) {
             throw "Environment variable $EnvironmentVariable must contain a password with at least 12 characters."
         }
@@ -320,16 +325,9 @@ if (-not $SkipPrivateArchive) {
     if (-not $MySqlDumpPath -or -not (Test-Path -LiteralPath $MySqlDumpPath)) {
         throw 'mysqldump is required for the private archive. Pass -MySqlDumpPath explicitly.'
     }
-    if (-not $SevenZipPath) { $SevenZipPath = Find-CommandPath '7z' }
-    if (-not $SevenZipPath) { $SevenZipPath = Find-CommandPath '7za' }
-    if (-not $SevenZipPath) { $SevenZipPath = Find-CommandPath '7zr' }
-    if (-not $SevenZipPath) {
-        $toolDir = Join-Path $OutputRoot '.tools'
-        $SevenZipPath = Join-Path $toolDir '7zr.exe'
-        if (-not (Test-Path -LiteralPath $SevenZipPath)) {
-            New-Item -ItemType Directory -Force -Path $toolDir | Out-Null
-            Invoke-WebRequest -Uri 'https://www.7-zip.org/a/7zr.exe' -OutFile $SevenZipPath
-        }
+    & $PythonExecutable -c 'import py7zr'
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Install scripts/requirements-private-backup.txt with the selected Python before creating a private backup.'
     }
 
     try {
@@ -348,8 +346,19 @@ if (-not $SkipPrivateArchive) {
 
         $password = Get-ArchivePassword -EnvironmentVariable $PrivateArchivePasswordEnvironmentVariable
         try {
-            Invoke-Checked -FilePath $SevenZipPath -Arguments @('a', '-t7z', $privateArchiveCandidate, (Join-Path $privateStage '*'), '-mhe=on', "-p$password") -WorkingDirectory $outputVersionDir
-            Invoke-Checked -FilePath $SevenZipPath -Arguments @('t', $privateArchiveCandidate, "-p$password") -WorkingDirectory $outputVersionDir
+            if ($password.Contains("`n") -or $password.Contains("`r")) {
+                throw 'The private archive password must be a single line.'
+            }
+            $archiveHelper = Join-Path $PSScriptRoot 'encrypt-private-backup.py'
+            $archiveInputEncoding = $OutputEncoding
+            $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+            try {
+                $password | & $PythonExecutable $archiveHelper $privateStage $privateArchiveCandidate
+                if ($LASTEXITCODE -ne 0) { throw "Private archive creation or verification failed ($LASTEXITCODE)." }
+            }
+            finally {
+                $OutputEncoding = $archiveInputEncoding
+            }
         }
         finally {
             Remove-Variable password -ErrorAction SilentlyContinue

@@ -1262,7 +1262,7 @@ def _agent_start_cutoff(db: Session) -> datetime:
     return datetime.now(timezone.utc) - timedelta(minutes=1)
 
 
-def _require_agent_capacity(db: Session, user_id: int) -> None:
+def _require_agent_capacity(db: Session, user_id: int, *, resume: bool = False) -> None:
     """Shared admission gate, serialized across documents and workers."""
     gate = db.query(AppRuntimeLock).filter(AppRuntimeLock.name == "agent-admission").with_for_update().first()
     if gate is None:
@@ -1270,6 +1270,8 @@ def _require_agent_capacity(db: Session, user_id: int) -> None:
         # error instead of permitting an unbounded race if bootstrap was
         # interrupted midway.
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Agent 准入服务正在初始化")
+    if db.get_bind().dialect.name == "sqlite":
+        db.query(AppRuntimeLock).filter_by(name=gate.name).update({"name": gate.name})
     active_query = db.query(AgentRun).filter(AgentRun.status.in_(EXECUTING_RUN_STATUSES))
     if active_query.count() >= max(1, settings.CHAT_AGENT_MAX_CONCURRENT_RUNS):
         raise HTTPException(
@@ -1283,6 +1285,8 @@ def _require_agent_capacity(db: Session, user_id: int) -> None:
             detail="你已有过多 Agent 正在执行，请等待完成后再试",
             headers={"Retry-After": "5"},
         )
+    if resume:
+        return
     one_minute_ago = _agent_start_cutoff(db)
     if (
         db.query(AgentRun)
@@ -3232,12 +3236,12 @@ async def _auto_answer_timed_out_user_question(question_id: str) -> bool:
             db.commit()
             return True
         owner = db.get(User, question.user_id)
-        if owner is None:
-            logger.warning("user_question_timeout_owner_missing question=%s", question_id)
-            _cancel_inconsistent_waiting_question(db, question, run)
-            db.commit()
-            return True
         document_id, run_id = question.document_id, question.run_id
+        if owner is None or not owner.is_active or owner.password_change_required:
+            logger.warning("user_question_timeout_owner_ineligible question=%s", question_id)
+            return await _settle_timeout_resume_failure(
+                db, document_id, run_id, question_id, "当前账号无法恢复 Agent 任务"
+            )
         db.rollback()
         try:
             await answer_chat_user_question(
@@ -3252,6 +3256,8 @@ async def _auto_answer_timed_out_user_question(question_id: str) -> bool:
                 db,
             )
         except HTTPException as exc:
+            if exc.status_code == 429:
+                return False
             # An interaction can extend the deadline between this read and
             # the row lock in the answer endpoint. Re-check rather than
             # turning an active user into a timeout answer.
@@ -3531,6 +3537,10 @@ async def answer_chat_user_question(
         prompt_cache_key=build_agent_prompt_cache_key(model.provider, model, current_user.id),
     )
     compaction_model = build_compaction_model(model.provider, model)
+    current_account = db.get(User, current_user.id, populate_existing=True)
+    if not current_account or not current_account.is_active or current_account.password_change_required:
+        raise HTTPException(status_code=403, detail="当前账号无法恢复 Agent 任务")
+    _require_agent_capacity(db, current_user.id, resume=True)
     question.status = ChatUserQuestionStatus.ANSWERED
     question.answer_json = canonical_answer_content
     question.answer_client_request_id = payload.client_request_id

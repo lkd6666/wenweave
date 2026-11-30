@@ -30,6 +30,9 @@ export async function parseImportFile(
   }
   if (extension === 'md') return parseMarkdownFile(file, onProgress, signal)
 
+  if (extension === 'docx' && file.size > 50 * 1024 * 1024) {
+    throw new Error('Word 文件超过 50 MiB 限制')
+  }
   onProgress({ stage: 'reading', percent: 2, detail: '正在读取原始文件…' })
   const buffer = await file.arrayBuffer()
   if (signal?.aborted) throw new DOMException('导入已取消', 'AbortError')
@@ -41,7 +44,7 @@ export async function parseImportFile(
   return new Promise<ParsedImport>((resolve, reject) => {
     const worker = new Worker(new URL('../workers/documentImport.worker.ts', import.meta.url), { type: 'module' })
     const abort = () => {
-      worker.terminate()
+      cleanup()
       reject(new DOMException('导入已取消', 'AbortError'))
     }
     const cleanup = () => {

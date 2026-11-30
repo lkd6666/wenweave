@@ -11,6 +11,7 @@ from app.core.config import get_settings
 
 ACCESS_TOKEN_TYPE = "access"
 REFRESH_TOKEN_TYPE = "refresh"
+RESOURCE_TOKEN_TYPE = "resource"
 FORCED_PASSWORD_CHANGE_VALUES = frozenset({"123456", "12345678"})
 
 
@@ -44,11 +45,11 @@ def create_access_token(subject: str, extra_claims: Optional[Dict[str, Any]] = N
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
-def create_refresh_token(subject: str) -> str:
+def create_refresh_token(subject: str, *, session_id: str = "", token_id: str = "") -> str:
     """Create a browser-session renewal token that cannot authorize API calls."""
     settings = get_settings()
     expire = datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
-    payload: Dict[str, Any] = {"sub": subject, "exp": expire, "token_type": REFRESH_TOKEN_TYPE}
+    payload: Dict[str, Any] = {"sub": subject, "exp": expire, "token_type": REFRESH_TOKEN_TYPE, "sid": session_id, "jti": token_id}
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
@@ -58,6 +59,7 @@ def create_scoped_token(subject: str, scope: str, extra_claims: Optional[Dict[st
     payload: Dict[str, Any] = {
         "sub": subject,
         "scope": scope,
+        "token_type": RESOURCE_TOKEN_TYPE,
         "exp": datetime.now(timezone.utc) + timedelta(minutes=expires_in_minutes),
     }
     if extra_claims:
@@ -68,6 +70,13 @@ def create_scoped_token(subject: str, scope: str, extra_claims: Optional[Dict[st
 def decode_access_token(token: str) -> Dict[str, Any]:
     settings = get_settings()
     return jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+
+
+def decode_bearer_token(token: str) -> Dict[str, Any]:
+    payload = decode_access_token(token)
+    if payload.get("token_type", ACCESS_TOKEN_TYPE) != ACCESS_TOKEN_TYPE or "scope" in payload:
+        raise jwt.InvalidTokenError("token is not an API access token")
+    return payload
 
 
 def decode_refresh_token(token: str) -> Dict[str, Any]:

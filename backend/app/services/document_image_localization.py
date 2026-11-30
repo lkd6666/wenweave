@@ -100,7 +100,9 @@ async def localize_document_html(
 
     def store_image(data: bytes, _image: local_uploads.ImageInfo, source: str) -> StoredImage:
         try:
-            persisted = store_tracked_document_image(db, data, f"localized-{source.rsplit('/', 1)[-1] or 'image'}")
+            persisted = store_tracked_document_image(
+                db, data, f"localized-{source.rsplit('/', 1)[-1] or 'image'}", document_id=document.id
+            )
             return StoredImage(url=persisted.url, handle=persisted)
         except DocumentImageStorageError as exc:
             raise ImageLocalizationError(str(exc)) from exc

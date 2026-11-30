@@ -1,4 +1,4 @@
-import { useAuthStore } from '../store/authStore'
+import { accessTokenSessionId, useAuthStore } from '../store/authStore'
 
 const API_BASE = '/api'
 
@@ -57,10 +57,25 @@ interface EventStreamOptions {
 
 interface TokenResponse {
   access_token: string
+  user_id: number
   password_change_required?: boolean
 }
 
-let refreshPromise: Promise<boolean> | null = null
+interface RequestIdentity {
+  userId: number | undefined
+  sessionId: string | undefined
+}
+
+function requestIdentity(): RequestIdentity {
+  const { user, token } = useAuthStore.getState()
+  return { userId: user?.id, sessionId: accessTokenSessionId(token) }
+}
+
+function sameIdentity(left: RequestIdentity, right: RequestIdentity): boolean {
+  return left.userId !== undefined && left.userId === right.userId && left.sessionId === right.sessionId
+}
+
+let pendingRefresh: { identity: RequestIdentity; result: Promise<boolean> } | undefined
 
 function requestWithCurrentAccessToken(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers)
@@ -70,18 +85,21 @@ function requestWithCurrentAccessToken(input: RequestInfo | URL, init: RequestIn
   return fetch(input, { ...init, headers })
 }
 
-async function refreshAccessToken(): Promise<boolean> {
-  if (refreshPromise) return refreshPromise
+async function refreshAccessToken(identity: RequestIdentity): Promise<boolean> {
+  if (!sameIdentity(identity, requestIdentity())) return false
+  if (pendingRefresh && sameIdentity(identity, pendingRefresh.identity)) return pendingRefresh.result
 
-  refreshPromise = (async () => {
+  const result = (async () => {
     try {
       const response = await fetch(`${API_BASE}/auth/refresh`, {
         method: 'POST',
         credentials: 'same-origin',
+        ...(identity.sessionId && { headers: { 'X-Auth-Session': identity.sessionId } }),
       })
       if (!response.ok) return false
       const payload = await response.json() as TokenResponse
-      if (!payload.access_token) return false
+      if (!payload.access_token || !sameIdentity(identity, requestIdentity())
+        || payload.user_id !== identity.userId || accessTokenSessionId(payload.access_token) !== identity.sessionId) return false
 
       const { user, setAuth } = useAuthStore.getState()
       if (!user) return false
@@ -95,26 +113,26 @@ async function refreshAccessToken(): Promise<boolean> {
     }
   })()
 
+  pendingRefresh = { identity, result }
   try {
-    const refreshed = await refreshPromise
-    if (!refreshed) useAuthStore.getState().logout()
-    return refreshed
+    return await result
   } finally {
-    refreshPromise = null
+    if (pendingRefresh?.result === result) pendingRefresh = undefined
   }
 }
 
 export async function authenticatedFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const tokenUsedForRequest = useAuthStore.getState().token
+  const identity = requestIdentity()
   const response = await requestWithCurrentAccessToken(input, init)
-  if (response.status !== 401 || !tokenUsedForRequest) return response
+  if (response.status !== 401 || !tokenUsedForRequest || !sameIdentity(identity, requestIdentity())) return response
 
   // A concurrent request may have renewed the session while this request was
   // in flight. Reuse that token without issuing a second refresh request.
   if (useAuthStore.getState().token !== tokenUsedForRequest) {
     return requestWithCurrentAccessToken(input, init)
   }
-  if (!await refreshAccessToken()) return response
+  if (!await refreshAccessToken(identity) || !sameIdentity(identity, requestIdentity())) return response
   return requestWithCurrentAccessToken(input, init)
 }
 
@@ -200,10 +218,11 @@ function uploadWithCurrentAccessToken(path: string, body: FormData, options: Upl
 export async function apiUpload<T>(path: string, body: FormData, options: UploadOptions = {}): Promise<T> {
   if (!options.onProgress) return apiRequest<T>(path, { method: 'POST', body, isFormData: true, signal: options.signal })
   const tokenUsedForRequest = useAuthStore.getState().token
+  const identity = requestIdentity()
   let response = await uploadWithCurrentAccessToken(path, body, options)
-  if (response.status === 401 && tokenUsedForRequest) {
-    const refreshed = useAuthStore.getState().token !== tokenUsedForRequest || await refreshAccessToken()
-    if (refreshed) {
+  if (response.status === 401 && tokenUsedForRequest && sameIdentity(identity, requestIdentity())) {
+    const refreshed = useAuthStore.getState().token !== tokenUsedForRequest || await refreshAccessToken(identity)
+    if (refreshed && sameIdentity(identity, requestIdentity())) {
       options.onProgress({ loaded: 0, total: 0 })
       response = await uploadWithCurrentAccessToken(path, body, options)
     }

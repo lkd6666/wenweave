@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, get_current_user_allow_password_change, require_admin
 from app.core.security import hash_password, is_forced_password_change_value, verify_password
 from app.db.session import get_db
-from app.models.user import User, UserRole
+from app.models.user import RefreshSession, User, UserRole
 from app.schemas.user import ChangePasswordRequest, UserCreate, UserRead, UserUpdate
 
 router = APIRouter(prefix="/api/users", tags=["users"])
@@ -44,7 +44,7 @@ def create_user(payload: UserCreate, db: Session = Depends(get_db)) -> User:
 
 @router.patch("/{user_id}", response_model=UserRead, dependencies=[Depends(require_admin)])
 def update_user(user_id: int, payload: UserUpdate, db: Session = Depends(get_db)) -> User:
-    user = db.get(User, user_id)
+    user = db.get(User, user_id, populate_existing=True, with_for_update=True)
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
 
@@ -57,11 +57,14 @@ def update_user(user_id: int, payload: UserUpdate, db: Session = Depends(get_db)
         user.display_name = payload.display_name.strip()
     if payload.password:
         user.password_hash = hash_password(payload.password)
+        db.query(RefreshSession).filter_by(user_id=user.id).delete()
         user.password_change_required = is_forced_password_change_value(user.username, payload.password)
     if payload.role is not None:
         user.role = payload.role
     if payload.is_active is not None:
         user.is_active = payload.is_active
+        if not payload.is_active:
+            db.query(RefreshSession).filter_by(user_id=user.id).delete()
 
     db.commit()
     db.refresh(user)
@@ -93,12 +96,14 @@ def change_my_password(
     current_user: User = Depends(get_current_user_allow_password_change),
     db: Session = Depends(get_db),
 ) -> User:
-    if not verify_password(payload.old_password, current_user.password_hash):
+    current_user = db.get(User, current_user.id, populate_existing=True, with_for_update=True)
+    if not current_user or not current_user.is_active or not verify_password(payload.old_password, current_user.password_hash):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="原密码不正确")
     if is_forced_password_change_value(current_user.username, payload.new_password):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="新密码不能使用 123456、12345678 或与账号相同")
     current_user.password_hash = hash_password(payload.new_password)
     current_user.password_change_required = False
+    db.query(RefreshSession).filter_by(user_id=current_user.id).delete()
     db.commit()
     db.refresh(current_user)
     return current_user

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 from datetime import datetime, timedelta, timezone
 from secrets import token_urlsafe
 
@@ -15,6 +14,8 @@ from app.models.document_share import DocumentShare, DocumentShareVisit
 from app.models.storage_config import StorageConfig
 from app.models.user import User
 from app.services import oss_client
+from app.services.document_images import document_image_keys
+from app.services.operation_logs import resolve_client_ip
 
 
 VISITOR_SESSION_TTL = timedelta(minutes=30)
@@ -114,30 +115,8 @@ def revoke_document_shares(db: Session, document: Document, actor: User) -> int:
     return len(active_shares)
 
 
-def _trusted_proxy_networks() -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
-    networks = []
-    for raw_network in get_settings().trusted_proxy_cidrs_list:
-        try:
-            networks.append(ipaddress.ip_network(raw_network, strict=False))
-        except ValueError:
-            continue
-    return tuple(networks)
-
-
 def request_ip_address(request: Request) -> str:
-    peer = request.client.host if request.client else ""
-    try:
-        peer_address = ipaddress.ip_address(peer)
-    except ValueError:
-        return peer[:45]
-    if not any(peer_address in network for network in _trusted_proxy_networks()):
-        return str(peer_address)
-    for candidate in request.headers.get("x-forwarded-for", "").split(","):
-        try:
-            return str(ipaddress.ip_address(candidate.strip()))
-        except ValueError:
-            continue
-    return str(peer_address)
+    return resolve_client_ip(request, get_settings().trusted_proxy_cidrs_list)
 
 
 def visitor_cookie_name(share: DocumentShare) -> str:
@@ -187,7 +166,9 @@ def public_document_html(db: Session, share: DocumentShare) -> tuple[str, dateti
     if storage is None:
         return document.current_html, utcnow() + timedelta(seconds=expires_in)
     try:
-        rendered, _ = oss_client.refresh_document_image_urls(storage, [document.current_html], expires=expires_in)
+        rendered, _ = oss_client.refresh_document_image_urls(
+            storage, [document.current_html], expires=expires_in, allowed_keys=document_image_keys(db, document.id)
+        )
         return rendered[0], utcnow() + timedelta(seconds=expires_in)
     except Exception:  # noqa: BLE001 - an image signing failure must not hide readable article text.
         return document.current_html, utcnow() + timedelta(seconds=expires_in)
@@ -206,6 +187,8 @@ def public_document_cover_url(db: Session, share: DocumentShare) -> str:
     if storage is None:
         return cover_url
     try:
-        return oss_client.refresh_document_image_url(storage, cover_url, expires=expires_in)
+        return oss_client.refresh_document_image_url(
+            storage, cover_url, expires=expires_in, allowed_keys=document_image_keys(db, document.id)
+        )
     except Exception:  # noqa: BLE001 - a stale cover should not prevent the article from loading.
         return cover_url

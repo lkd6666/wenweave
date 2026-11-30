@@ -1,5 +1,6 @@
 import unittest
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 from fastapi import HTTPException
 
@@ -37,7 +38,7 @@ class PasswordPolicyTests(unittest.TestCase):
             role=UserRole.USER,
             is_active=True,
         )
-        db = SimpleNamespace(commit=lambda: None, refresh=lambda _: None)
+        db = MagicMock(get=MagicMock(return_value=user))
 
         with self.assertRaises(HTTPException) as error:
             change_my_password(
@@ -58,7 +59,7 @@ class PasswordPolicyTests(unittest.TestCase):
             role=UserRole.USER,
             is_active=True,
         )
-        db = SimpleNamespace(commit=lambda: None, refresh=lambda _: None)
+        db = MagicMock(get=MagicMock(return_value=user))
 
         change_my_password(
             payload=ChangePasswordRequest(old_password="12345678", new_password="editor-strong-password"),
@@ -79,7 +80,7 @@ class PasswordPolicyTests(unittest.TestCase):
             role=UserRole.USER,
             is_active=True,
         )
-        db = SimpleNamespace(get=lambda _model, _user_id: user, commit=lambda: None, refresh=lambda _: None)
+        db = MagicMock(get=MagicMock(return_value=user))
 
         update_user(user_id=user.id, payload=UserUpdate(password="123456"), db=db)
 

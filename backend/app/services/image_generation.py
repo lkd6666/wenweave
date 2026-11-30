@@ -16,10 +16,13 @@ from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
 import httpx
+from fastapi import HTTPException
 from sqlalchemy.orm import Session, joinedload, object_session
 from sqlalchemy.orm.exc import UnmappedInstanceError
 
+from app.core.config import get_settings
 from app.core.crypto import decrypt_secret
+from app.models.app_runtime_lock import AppRuntimeLock
 from app.db.session import SessionLocal
 from app.models.ai_image_model import AIImageModel
 from app.models.image_generation import (
@@ -37,6 +40,7 @@ from app.services.document_images import (
     DocumentImageStorageError,
     StoredDocumentImage,
     delete_tracked_document_image,
+    document_image_keys,
     store_tracked_document_image,
 )
 from app.services.external_fetch import PublicFetchError, fetch_public_image
@@ -640,7 +644,9 @@ async def _materialize_image(image: ProviderImage) -> bytes:
         raise ImageGenerationError(f"下载模型生成图片失败：{exc}") from exc
 
 
-async def materialize_source_image(source: str, *, storage: StorageConfig | None = None) -> tuple[bytes, str]:
+async def materialize_source_image(
+    source: str, *, storage: StorageConfig | None = None, authorized_keys: set[str] | None = None,
+) -> tuple[bytes, str]:
     """Read an article image from a local capability URL, data URI, or HTTPS URL."""
     value = str(source or "").strip()
     if not value:
@@ -664,13 +670,12 @@ async def materialize_source_image(source: str, *, storage: StorageConfig | None
             return data, info.content_type
         except (OSError, local_uploads.LocalUploadError) as exc:
             raise ImageGenerationError("无法读取文章原图") from exc
-    if storage is not None:
+    if storage is not None and authorized_keys:
         object_key = oss_client.storage_object_key_for_url(storage, value)
-        if object_key:
+        if object_key in authorized_keys:
             try:
                 data = oss_client.get_object_bytes(storage, object_key)
-                info = local_uploads.inspect_image(data)
-                return data, info.content_type
+                return data, local_uploads.inspect_image(data).content_type
             except (oss_client.OSSNotConfiguredError, oss_client.ObjectStorageError, ValueError, OSError) as exc:
                 raise ImageGenerationError("无法读取文章原图：对象存储中的图片不可用") from exc
     try:
@@ -800,6 +805,17 @@ def create_generation(
     source_storage_mode: str = "",
     target_image_index: int = -1,
 ) -> ImageGeneration:
+    gate_name = "agent-admission"
+    gate = db.query(AppRuntimeLock).filter_by(name=gate_name)
+    if not gate.update({"name": gate_name}, synchronize_session=False):
+        raise HTTPException(status_code=503, detail="图片任务准入服务正在初始化")
+    settings = get_settings()
+    pending = db.query(ImageGeneration).filter(
+        ImageGeneration.status.in_((ImageGenerationStatus.PENDING, ImageGenerationStatus.RUNNING))
+    )
+    if (pending.count() >= max(1, settings.CHAT_AGENT_MAX_CONCURRENT_RUNS)
+        or pending.filter(ImageGeneration.user_id == user_id).count() >= max(1, settings.CHAT_AGENT_MAX_CONCURRENT_RUNS_PER_USER)):
+        raise HTTPException(status_code=429, detail="图片任务已达并发上限，请稍后重试", headers={"Retry-After": "5"})
     generation = ImageGeneration(
         id=str(uuid4()),
         document_id=document_id,
@@ -857,6 +873,8 @@ async def run_generation(generation_id: str) -> None:
             source_data, source_content_type = await materialize_source_image(
                 generation.source_asset_url or generation.source_image_url,
                 storage=storage,
+                authorized_keys=document_image_keys(db, generation.document_id)
+                | ({generation.source_object_key} if generation.source_storage_mode == "oss" else set()),
             )
         result = await _call_provider_with_timeout(generation.model, generation, source_data)
         generation = db.get(ImageGeneration, generation_id)

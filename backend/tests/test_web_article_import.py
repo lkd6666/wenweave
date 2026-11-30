@@ -565,7 +565,7 @@ class WebArticleImportTests(unittest.TestCase):
         with patch(
             "app.services.external_fetch.httpx.AsyncClient",
             side_effect=lambda **kwargs: real_client(transport=httpx.MockTransport(redirect_handler), **kwargs),
-        ), patch("app.services.external_fetch.ensure_public_host", new=AsyncMock()):
+        ), patch("app.services.external_fetch.ensure_public_host", new=AsyncMock(return_value=("93.184.216.34",))):
             with self.assertRaisesRegex(PublicFetchError, "本机或内网"):
                 asyncio.run(fetch_public_html("https://example.com/article"))
 
@@ -575,7 +575,7 @@ class WebArticleImportTests(unittest.TestCase):
         with patch(
             "app.services.external_fetch.httpx.AsyncClient",
             side_effect=lambda **kwargs: real_client(transport=httpx.MockTransport(pdf_handler), **kwargs),
-        ), patch("app.services.external_fetch.ensure_public_host", new=AsyncMock()):
+        ), patch("app.services.external_fetch.ensure_public_host", new=AsyncMock(return_value=("93.184.216.34",))):
             with self.assertRaisesRegex(PublicFetchError, "不是 HTML"):
                 asyncio.run(fetch_public_html("https://example.com/document"))
 

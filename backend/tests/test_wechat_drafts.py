@@ -747,7 +747,7 @@ class WeChatHttpClientTests(unittest.TestCase):
             seen_paths.append(request.url.path)
             if request.url.path == "/cgi-bin/stable_token":
                 return httpx.Response(200, json={"access_token": f"token-{seen_paths.count('/cgi-bin/stable_token')}", "expires_in": 7200})
-            if request.url.host == "images.example.com":
+            if request.headers["host"] == "images.example.com":
                 return httpx.Response(200, headers={"content-type": "image/png"}, content=b"png")
             if request.url.path == "/cgi-bin/media/uploadimg":
                 call_number = seen_paths.count("/cgi-bin/media/uploadimg")
@@ -776,7 +776,7 @@ class WeChatHttpClientTests(unittest.TestCase):
         with patch(
             "app.services.wechat_official_account.httpx.AsyncClient",
             side_effect=lambda **kwargs: real_client(transport=transport, **kwargs),
-        ), patch.object(WeChatOfficialAccountClient, "_validate_public_url", new=AsyncMock()):
+        ), patch.object(WeChatOfficialAccountClient, "_validate_public_url", new=AsyncMock(return_value=("93.184.216.34",))):
             asyncio.run(WeChatOfficialAccountClient.clear_token_cache())
             result = asyncio.run(
                 WeChatOfficialAccountClient().create_draft(
@@ -805,7 +805,7 @@ class WeChatHttpClientTests(unittest.TestCase):
             seen_paths.append(request.url.path)
             if request.url.path == "/cgi-bin/stable_token":
                 return httpx.Response(200, json={"access_token": "token", "expires_in": 7200})
-            if request.url.host == "images.example.com":
+            if request.headers["host"] == "images.example.com":
                 return httpx.Response(200, headers={"content-type": "image/gif"}, content=gif_bytes)
             if request.url.path == "/cgi-bin/material/add_material":
                 if b"body.gif" in request.content:
@@ -826,7 +826,7 @@ class WeChatHttpClientTests(unittest.TestCase):
         with patch(
             "app.services.wechat_official_account.httpx.AsyncClient",
             side_effect=lambda **kwargs: real_client(transport=transport, **kwargs),
-        ), patch.object(WeChatOfficialAccountClient, "_validate_public_url", new=AsyncMock()):
+        ), patch.object(WeChatOfficialAccountClient, "_validate_public_url", new=AsyncMock(return_value=("93.184.216.34",))):
             asyncio.run(WeChatOfficialAccountClient.clear_token_cache())
             result = asyncio.run(
                 WeChatOfficialAccountClient().create_draft(
@@ -871,7 +871,7 @@ class WeChatHttpClientTests(unittest.TestCase):
 
         async def replace():
             async with httpx.AsyncClient(transport=transport) as http_client:
-                with patch.object(WeChatOfficialAccountClient, "_validate_public_url", new=AsyncMock()):
+                with patch.object(WeChatOfficialAccountClient, "_validate_public_url", new=AsyncMock(return_value=("93.184.216.34",))):
                     return await client._replace_body_images(
                         http_client,
                         "token",
@@ -903,7 +903,7 @@ class WeChatHttpClientTests(unittest.TestCase):
             seen_paths.append(request.url.path)
             if request.url.path == "/cgi-bin/stable_token":
                 return httpx.Response(200, json={"access_token": "token", "expires_in": 7200})
-            if request.url.host == "images.example.com":
+            if request.headers["host"] == "images.example.com":
                 return httpx.Response(200, headers={"content-type": "image/png"}, content=b"png")
             if request.url.path == "/cgi-bin/media/uploadimg":
                 return httpx.Response(200, json={"url": "https://mmbiz.qpic.cn/reuploaded.png"})
@@ -918,7 +918,7 @@ class WeChatHttpClientTests(unittest.TestCase):
         with patch(
             "app.services.wechat_official_account.httpx.AsyncClient",
             side_effect=lambda **kwargs: real_client(transport=transport, **kwargs),
-        ), patch.object(WeChatOfficialAccountClient, "_validate_public_url", new=AsyncMock()):
+        ), patch.object(WeChatOfficialAccountClient, "_validate_public_url", new=AsyncMock(return_value=("93.184.216.34",))):
             asyncio.run(WeChatOfficialAccountClient.clear_token_cache())
             result = asyncio.run(
                 WeChatOfficialAccountClient().create_draft(
@@ -952,7 +952,7 @@ class WeChatHttpClientTests(unittest.TestCase):
             seen_paths.append(request.url.path)
             if request.url.path == "/cgi-bin/stable_token":
                 return httpx.Response(200, json={"access_token": "token", "expires_in": 7200})
-            if request.url.host == "images.example.com":
+            if request.headers["host"] == "images.example.com":
                 return httpx.Response(200, headers={"content-type": "image/png"}, content=content)
             if request.url.path == "/cgi-bin/draft/add":
                 body = json.loads(request.content)
@@ -965,7 +965,7 @@ class WeChatHttpClientTests(unittest.TestCase):
         with patch(
             "app.services.wechat_official_account.httpx.AsyncClient",
             side_effect=lambda **kwargs: real_client(transport=transport, **kwargs),
-        ), patch.object(WeChatOfficialAccountClient, "_validate_public_url", new=AsyncMock()):
+        ), patch.object(WeChatOfficialAccountClient, "_validate_public_url", new=AsyncMock(return_value=("93.184.216.34",))):
             asyncio.run(WeChatOfficialAccountClient.clear_token_cache())
             result = asyncio.run(
                 WeChatOfficialAccountClient().create_draft(
@@ -1086,7 +1086,7 @@ class WeChatHttpClientTests(unittest.TestCase):
             seen_paths.append(request.url.path)
             if request.url.path == "/cgi-bin/stable_token":
                 return httpx.Response(200, json={"access_token": "token", "expires_in": 7200})
-            if request.url.host == "images.example.com":
+            if request.headers["host"] == "images.example.com":
                 return httpx.Response(200, headers={"content-type": "image/png"}, content=b"fresh-image")
             if request.url.path == "/cgi-bin/media/uploadimg":
                 return httpx.Response(200, json={"url": "https://mmbiz.qpic.cn/fresh.png"})
@@ -1105,7 +1105,7 @@ class WeChatHttpClientTests(unittest.TestCase):
         with patch(
             "app.services.wechat_official_account.httpx.AsyncClient",
             side_effect=lambda **kwargs: real_client(transport=transport, **kwargs),
-        ), patch.object(WeChatOfficialAccountClient, "_validate_public_url", new=AsyncMock()):
+        ), patch.object(WeChatOfficialAccountClient, "_validate_public_url", new=AsyncMock(return_value=("93.184.216.34",))):
             asyncio.run(WeChatOfficialAccountClient.clear_token_cache())
             result = asyncio.run(
                 WeChatOfficialAccountClient().create_draft(
@@ -1243,7 +1243,7 @@ class WeChatHttpClientTests(unittest.TestCase):
             if request.url.path == "/cgi-bin/draft/get":
                 self.assertEqual(json.loads(request.content), {"media_id": "target-media"})
                 return httpx.Response(200, json={"news_item": [{"title": "原草稿"}, {"title": "第二篇"}]})
-            if request.url.host == "images.example.com":
+            if request.headers["host"] == "images.example.com":
                 return httpx.Response(200, headers={"content-type": "image/png"}, content=b"png")
             if request.url.path == "/cgi-bin/media/uploadimg":
                 return httpx.Response(200, json={"url": "https://mmbiz.qpic.cn/temporary-body.png"})
@@ -1259,7 +1259,7 @@ class WeChatHttpClientTests(unittest.TestCase):
         with patch(
             "app.services.wechat_official_account.httpx.AsyncClient",
             side_effect=lambda **kwargs: real_client(transport=transport, **kwargs),
-        ), patch.object(WeChatOfficialAccountClient, "_validate_public_url", new=AsyncMock()):
+        ), patch.object(WeChatOfficialAccountClient, "_validate_public_url", new=AsyncMock(return_value=("93.184.216.34",))):
             asyncio.run(WeChatOfficialAccountClient.clear_token_cache())
             client = WeChatOfficialAccountClient()
             targets = asyncio.run(client.list_draft_targets(self.account))
@@ -1326,7 +1326,7 @@ class WeChatHttpClientTests(unittest.TestCase):
 
         async def download() -> ImagePayload:
             async with httpx.AsyncClient(transport=transport) as http_client:
-                with patch.object(WeChatOfficialAccountClient, "_validate_public_url", new=AsyncMock()):
+                with patch.object(WeChatOfficialAccountClient, "_validate_public_url", new=AsyncMock(return_value=("93.184.216.34",))):
                     return await client._download_image(
                         http_client,
                         "https://images.example.com/large.png",

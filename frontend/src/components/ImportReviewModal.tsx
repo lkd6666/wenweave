@@ -46,7 +46,8 @@ export default function ImportReviewModal({ file, open, importing, progress, imp
 
     let preview: ReturnType<typeof createParsedImportPreview> | null = null
     setLoadingPreview(true)
-    parseImportFile(file, () => {})
+    const controller = new AbortController()
+    parseImportFile(file, () => {}, controller.signal)
       .then((parsed) => {
         if (!active) return
         preview = createParsedImportPreview(parsed)
@@ -61,6 +62,7 @@ export default function ImportReviewModal({ file, open, importing, progress, imp
       })
     return () => {
       active = false
+      controller.abort()
       preview?.revoke()
     }
   }, [file, fileTypeLabel, isPdf, open])

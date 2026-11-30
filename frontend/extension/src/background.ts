@@ -30,6 +30,7 @@ interface DownloadedAsset {
 
 const EXPIRY_ALARM_PREFIX = 'layoutCaptureExpiry:'
 let runningSessionId: string | null = null
+let runningAbort: AbortController | null = null
 
 async function readArticleStylesheet(url: string): Promise<Record<string, unknown>> {
   const source = new URL(url)
@@ -214,13 +215,12 @@ function sniffImage(data: Uint8Array): { contentType: string; extension: string 
   return null
 }
 
-async function readResponseBytes(response: Response): Promise<Uint8Array> {
+async function readResponseBytes(response: Response, remaining: () => number, consume: (bytes: number) => boolean): Promise<Uint8Array> {
   const declaredLength = Number(response.headers.get('content-length') || 0)
-  if (declaredLength > MAX_IMAGE_BYTES) throw new Error('图片超过 10 MiB 限制')
-  if (!response.body) {
-    const data = new Uint8Array(await response.arrayBuffer())
-    if (data.byteLength > MAX_IMAGE_BYTES) throw new Error('图片超过 10 MiB 限制')
-    return data
+  if (!response.body) throw new Error('图片响应没有可读内容')
+  if (declaredLength > Math.min(MAX_IMAGE_BYTES, remaining())) {
+    await response.body.cancel()
+    throw new Error('图片超过采集限制')
   }
 
   const reader = response.body.getReader()
@@ -230,7 +230,7 @@ async function readResponseBytes(response: Response): Promise<Uint8Array> {
     const { done, value } = await reader.read()
     if (done) break
     total += value.byteLength
-    if (total > MAX_IMAGE_BYTES) {
+    if (!consume(value.byteLength) || total > MAX_IMAGE_BYTES) {
       await reader.cancel()
       throw new Error('图片超过 10 MiB 限制')
     }
@@ -245,17 +245,23 @@ async function readResponseBytes(response: Response): Promise<Uint8Array> {
   return data
 }
 
-async function downloadAsset(asset: CaptureAssetDescriptor): Promise<DownloadedAsset> {
+async function downloadAsset(
+  asset: CaptureAssetDescriptor,
+  signal: AbortSignal,
+  remaining: () => number,
+  consume: (bytes: number) => boolean,
+): Promise<DownloadedAsset> {
   if (!isAllowedCaptureAssetUrl(asset.url)) throw new Error('图片地址不在微信素材域名范围内')
   const response = await fetch(asset.url, {
     method: 'GET',
     credentials: 'omit',
     cache: 'no-store',
-    redirect: 'follow',
+    redirect: 'error',
     referrerPolicy: 'no-referrer',
+    signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
   })
   if (!response.ok || !isAllowedCaptureAssetUrl(response.url)) throw new Error('图片下载失败')
-  const data = await readResponseBytes(response)
+  const data = await readResponseBytes(response, remaining, consume)
   const image = sniffImage(data)
   if (!image) throw new Error('图片格式不受支持')
   return {
@@ -267,16 +273,21 @@ async function downloadAsset(asset: CaptureAssetDescriptor): Promise<DownloadedA
   }
 }
 
-async function downloadAssets(assets: CaptureAssetDescriptor[]): Promise<Map<string, DownloadedAsset>> {
+async function downloadAssets(assets: CaptureAssetDescriptor[], signal: AbortSignal): Promise<Map<string, DownloadedAsset>> {
   const downloads = new Map<string, DownloadedAsset>()
   let cursor = 0
+  let remainingBytes = MAX_TOTAL_IMAGE_BYTES
+  const consume = (bytes: number) => {
+    remainingBytes -= bytes
+    return remainingBytes >= 0
+  }
   const workers = Array.from({ length: Math.min(4, assets.length) }, async () => {
-    while (cursor < assets.length) {
+    while (!signal.aborted && remainingBytes > 0 && cursor < assets.length) {
       const index = cursor++
       const asset = assets[index]
       if (!asset) continue
       try {
-        downloads.set(asset.assetId, await downloadAsset(asset))
+        downloads.set(asset.assetId, await downloadAsset(asset, signal, () => remainingBytes, consume))
       } catch {
         // Failed assets are removed from the cloned DOM during finalization.
       }
@@ -304,6 +315,7 @@ async function uploadCapture(
   stored: StoredCaptureSession,
   capture: FinalizedCaptureDraft,
   files: DownloadedAsset[],
+  signal: AbortSignal,
 ): Promise<unknown> {
   if (new TextEncoder().encode(capture.sourceHtml).byteLength > MAX_HTML_BYTES) {
     throw new Error('采集正文超过 5 MiB 限制，无法上传')
@@ -332,6 +344,7 @@ async function uploadCapture(
       headers: { 'X-Layout-Capture-Token': stored.session.token },
       body: form,
       redirect: 'error',
+      signal,
     },
   )
   if (!response.ok) throw new Error(await responseError(response))
@@ -352,6 +365,8 @@ async function uploadCapture(
 async function performCapture(stored: StoredCaptureSession): Promise<void> {
   if (runningSessionId) throw new Error('已有浏览器采集任务正在进行')
   runningSessionId = stored.session.id
+  const controller = new AbortController()
+  runningAbort = controller
   let draftId: string | null = null
   let finalized = false
   try {
@@ -395,7 +410,8 @@ async function performCapture(stored: StoredCaptureSession): Promise<void> {
         : '正文结构读取完成，未检测到需要上传的图片素材。',
     })
 
-    const downloaded = await downloadAssets(draft.assets)
+    const downloaded = await downloadAssets(draft.assets, controller.signal)
+    controller.signal.throwIfAborted()
     const failedIds = new Set(draft.assets.filter((asset) => !downloaded.has(asset.assetId)).map((asset) => asset.assetId))
     let totalSize = 0
     for (const asset of draft.assets) {
@@ -430,11 +446,13 @@ async function performCapture(stored: StoredCaptureSession): Promise<void> {
           ? '正在上传正文结构并生成文章导入预览。'
           : '正在上传正文结构并生成排版预览。',
     })
-    const preview = await uploadCapture(stored, capture, files)
+    controller.signal.throwIfAborted()
+    const preview = await uploadCapture(stored, capture, files, controller.signal)
     await sendAppEvent(stored, 'result', { preview })
     await sendArticleEvent(stored, 'success')
     await clearStoredSession(stored.session.id)
   } catch (error) {
+    if (controller.signal.aborted) return
     const message = extensionErrorMessage(error)
     await sendAppEvent(stored, 'error', { message })
     await sendArticleEvent(stored, 'error', { message })
@@ -448,6 +466,7 @@ async function performCapture(stored: StoredCaptureSession): Promise<void> {
       }
     }
     runningSessionId = null
+    runningAbort = null
   }
 }
 
@@ -466,7 +485,22 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
     return true
   }
   if (message.type === 'layoutCapture:cancel' && typeof message.sessionId === 'string') {
-    void clearStoredSession(message.sessionId).then(() => sendResponse({ ok: true }))
+    const sessionId = message.sessionId
+    if (runningSessionId === sessionId) runningAbort?.abort()
+    void (async () => {
+      const stored = await readStoredSession()
+      if (stored?.session.id === sessionId) {
+        const completionPath = captureCompletionPath(stored.session.purpose, sessionId)
+        const response = await fetch(stored.appOrigin + completionPath.replace(/\/complete$/, '/cancel'), {
+          method: 'POST',
+          credentials: 'omit',
+          headers: { 'X-Layout-Capture-Token': stored.session.token },
+          redirect: 'error',
+        })
+        if (!response.ok) throw new Error('该采集已完成或已失效')
+      }
+      await clearStoredSession(sessionId)
+    })().then(() => sendResponse({ ok: true })).catch(() => sendResponse({ ok: false }))
     return true
   }
   if (message.type === 'layoutCapture:getState') {
@@ -526,6 +560,7 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (!alarm.name.startsWith(EXPIRY_ALARM_PREFIX)) return
   const sessionId = alarm.name.slice(EXPIRY_ALARM_PREFIX.length)
+  if (runningSessionId === sessionId) runningAbort?.abort()
   void readStoredSession().then(async (stored) => {
     if (!stored || stored.session.id !== sessionId) return
     await sendAppEvent(stored, 'error', { message: '浏览器采集会话已过期，请返回系统重新发起抓取' })

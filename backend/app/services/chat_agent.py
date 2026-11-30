@@ -16,7 +16,7 @@ import random
 import re
 import threading
 import weakref
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from functools import lru_cache
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -41,6 +41,7 @@ from pydantic import BaseModel, Field
 from app.core.crypto import decrypt_secret
 from app.services.anthropic_compatible_chat_model import AnthropicCompatibleChatModel as ChatAnthropic
 from app.core.config import get_settings
+from app.services.document_images import document_image_keys
 from app.models.ai_model import AIModel
 from app.models.document import Document
 from app.models.document_version import DocumentVersionSource
@@ -4075,6 +4076,13 @@ class HtmlEditSession:
             unknown = [token for token in tokens if token not in self._inline_data_by_token]
             if unknown:
                 raise WorkspaceError("源码包含未知的内联图片占位符，未写入任何修改")
+            restored_size = len(content.encode("utf-8"))
+            restored_size += sum(
+                count * (len(self._inline_data_by_token[token].encode("utf-8")) - len(token.encode("utf-8")))
+                for token, count in Counter(tokens).items()
+            )
+            if restored_size > get_settings().MAX_DOCUMENT_HTML_BYTES:
+                raise WorkspaceError("源码修改结果超过正文大小限制")
             candidate = self._restore_inline_data_tokens(content)
             if "__YIBAN_INLINE_DATA_" in candidate:
                 raise WorkspaceError("源码包含未知或不完整的内联图片占位符，未写入任何修改")
@@ -4094,7 +4102,7 @@ class HtmlEditSession:
             current = self.source_file()
             if revision != current.revision:
                 raise WorkspaceError("源码已变化，未写入任何修改", {"current_revision": current.revision})
-            candidate, summary = apply_replacements(current.content, edits)
+            candidate, summary = apply_replacements(current.content, edits, max_bytes=get_settings().MAX_DOCUMENT_HTML_BYTES)
             return self.commit_source(revision, candidate, summary)
 
     def patch_source(self, revision: str, patch: str) -> dict[str, Any]:
@@ -4969,6 +4977,7 @@ def _build_editor_graph(
         db = SessionLocal()
         try:
             storage = db.query(StorageConfig).first()
+            authorized_keys = document_image_keys(db, tool_output_store.document_id) if storage else set()
             inventory = session.workspace().image_inventory()
             inventory_by_slot = {int(item.get("slot") or 0): item for item in inventory.get("images", [])}
             for index, reference_model in enumerate(references, start=index_offset + 1):
@@ -5180,7 +5189,9 @@ def _build_editor_graph(
                     except Exception as exc:  # noqa: BLE001 - normalize all malformed inline data.
                         raise WorkspaceError("文章内联图片无效") from exc
                 else:
-                    data, _content_type = await materialize_source_image(source, storage=descriptor.get("storage"))
+                    data, _content_type = await materialize_source_image(
+                        source, storage=descriptor.get("storage"), authorized_keys=authorized_keys,
+                    )
             try:
                 content_type, width, height = read_document_image_dimensions(data)
                 if include_visual_content and content_type not in SUPPORTED_CHAT_IMAGE_TYPES:
@@ -6044,7 +6055,9 @@ def _build_editor_graph(
                 source = str(getattr(source_document, "wechat_cover_url", "") or "").strip() if source_document else ""
                 if not source or cover_source_fingerprint(source) != fingerprint:
                     raise WorkspaceError("封面已发生变化，请重新查看封面")
-            data, _content_type = await materialize_source_image(source, storage=storage)
+            data, _content_type = await materialize_source_image(
+                source, storage=storage, authorized_keys=document_image_keys(db, tool_output_store.document_id) if storage else set(),
+            )
             transformed = bake_document_image(data, crop=crop_rect, rotation_degrees=rotation_degrees)
 
             with session._lock:

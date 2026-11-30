@@ -28,6 +28,7 @@ from app.schemas.storage import (
 )
 from app.services import local_uploads, oss_client
 from app.services.document_activity import touch_document, touch_group
+from app.services.document_images import document_image_keys
 
 router = APIRouter(prefix="/api/storage", tags=["storage"], dependencies=[Depends(require_admin)])
 public_router = APIRouter(prefix="/api/storage", tags=["storage"])
@@ -304,7 +305,9 @@ def repair_image_access(
             if active_query.first() is not None:
                 skipped_count += 1
                 continue
-            refreshed_htmls, count = oss_client.refresh_document_image_urls(config, [source_html])
+            refreshed_htmls, count = oss_client.refresh_document_image_urls(
+                config, [source_html], allowed_keys=document_image_keys(db, document_id)
+            )
             refreshed_html = refreshed_htmls[0]
             document = (db.query(Document).filter(Document.id == document_id)
                         .populate_existing().with_for_update().first())

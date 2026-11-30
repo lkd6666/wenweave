@@ -555,7 +555,7 @@ class AgentEventTimeoutTests(unittest.IsolatedAsyncioTestCase):
             last_activity_at=None,
             created_at=datetime.now(timezone.utc) - timedelta(seconds=2),
         )
-        owner = SimpleNamespace(id=7)
+        owner = SimpleNamespace(is_active=True, password_change_required=False, id=7)
         run = SimpleNamespace(status=AgentRunStatus.WAITING_FOR_INPUT)
 
         class FakeQuery:

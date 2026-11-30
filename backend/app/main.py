@@ -12,13 +12,14 @@ from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 import app.models  # noqa: F401  确保所有模型被注册到 Base.metadata，创建表时不会遗漏
 from app.api.router import api_router
@@ -41,6 +42,10 @@ from app.services.agent_run_manager import WORKER_ID, cleanup_expired_agent_run_
 from app.services.tool_output_store import cleanup_expired_tool_outputs
 from app.services.token_budget import preload_tokenizer
 from app.services.chat_images import cleanup_expired_drafts
+from app.services.browser_capture import (
+    BrowserCaptureExpiredError, CAPTURE_PURPOSE_LAYOUT_REFERENCE, CAPTURE_PURPOSE_WEB_ARTICLE_IMPORT,
+    cancel_browser_capture_grant, validate_browser_capture_grant,
+)
 from app.services.gzh_theme_generation import cleanup_expired_reference_assets
 from app.services.layout_reference import (
     MAX_REFERENCE_IMAGE_TOTAL_BYTES,
@@ -415,32 +420,86 @@ def _upload_size_limit(path: str) -> int | None:
 
 
 def _json_size_limit(path: str) -> int:
+    if path.startswith("/api/auth/"):
+        return settings.MAX_JSON_BODY_BYTES
     if path.endswith("/content") or path.startswith("/api/documents/imports/") or path.count("/") == 3:
         return settings.MAX_DOCUMENT_HTML_BYTES + MULTIPART_OVERHEAD_ALLOWANCE
     return settings.MAX_JSON_BODY_BYTES
 
 
-@app.middleware("http")
-async def reject_oversized_document_uploads(request: Request, call_next):
-    """Reject unbounded multipart and JSON bodies before parsing them in memory."""
-    path = request.url.path
-    limit = _upload_size_limit(path) if request.method == "POST" else None
-    content_type = request.headers.get("content-type", "").lower()
-    if limit is None and request.method in {"POST", "PUT", "PATCH"} and (
-        "application/json" in content_type or content_type.endswith("+json")
-    ):
-        limit = _json_size_limit(path)
-    if limit is not None:
-        raw_length = request.headers.get("content-length")
-        if raw_length is None:
-            return JSONResponse(status_code=411, content={"detail": "请求必须包含 Content-Length"})
+def _capture_grant(path: str, token: str) -> tuple[bool, bool]:
+    parts = path.strip("/").split("/")
+    purpose = {
+        ("api", "layout-references", "capture-sessions"): CAPTURE_PURPOSE_LAYOUT_REFERENCE,
+        ("api", "documents", "link-imports", "capture-sessions"): CAPTURE_PURPOSE_WEB_ARTICLE_IMPORT,
+    }.get(tuple(parts[:-2]))
+    if not purpose or parts[-1] not in {"complete", "cancel"}:
+        return True, False
+    cancel = parts[-1] == "cancel"
+    if not 20 <= len(token) <= 128 or len(parts[-2]) > 64:
+        return False, cancel
+    with SessionLocal() as db:
         try:
-            content_length = int(raw_length)
-        except ValueError:
-            return JSONResponse(status_code=400, content={"detail": "上传请求的 Content-Length 无效"})
-        if content_length < 0 or content_length > limit:
-            return JSONResponse(status_code=413, content={"detail": "请求内容超过允许的大小"})
-    return await call_next(request)
+            if cancel:
+                cancel_browser_capture_grant(db, parts[-2], token, purpose)
+            else:
+                validate_browser_capture_grant(db, parts[-2], token, purpose)
+        except BrowserCaptureExpiredError:
+            return False, cancel
+    return True, cancel
+
+
+class RequestBoundaryMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] not in {"POST", "PUT", "PATCH", "DELETE"}:
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope)
+        path = request.url.path
+        kind = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        upload_limit = _upload_size_limit(path)
+        limit = upload_limit
+        if limit is None:
+            limit = MAX_LAYOUT_CAPTURE_UPLOAD_BYTES if kind == "multipart/form-data" else _json_size_limit(path)
+        response = None
+        declared = request.headers.get("content-length")
+        if declared is None and (kind or upload_limit is not None):
+            response = JSONResponse({"detail": "请求必须包含 Content-Length"}, status_code=411)
+        elif declared is not None and (not declared.isascii() or not declared.isdecimal() or len(declared) > 20):
+            response = JSONResponse({"detail": "无效的 Content-Length"}, status_code=400)
+        elif declared is not None and int(declared) > limit:
+            response = JSONResponse({"detail": "请求内容超过允许的大小"}, status_code=413)
+        elif request.method == "POST" and "/capture-sessions/" in path:
+            valid, canceled = await run_in_threadpool(
+                _capture_grant, path, request.headers.get("x-layout-capture-token", "")
+            )
+            if not valid:
+                response = JSONResponse({"detail": "浏览器采集令牌无效或已过期"}, status_code=409)
+            elif canceled:
+                response = Response(status_code=204)
+        if response is not None:
+            await response(scope, receive, send)
+            return
+
+        received = 0
+        max_received = int(declared) if declared is not None else limit
+
+        async def bounded_receive() -> Message:
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > max_received:
+                    raise StarletteHTTPException(413, "请求内容超过允许的大小")
+            return message
+
+        try:
+            await self.app(scope, bounded_receive, send)
+        except StarletteHTTPException as exc:
+            await JSONResponse({"detail": exc.detail}, status_code=exc.status_code)(scope, receive, send)
 
 
 @app.middleware("http")
@@ -488,6 +547,7 @@ async def operation_audit(request: Request, call_next):
         reset_operation_request_metadata(metadata_token)
         reset_operation_request_id(request_token)
 
+app.add_middleware(RequestBoundaryMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,

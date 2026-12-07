@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Alert, Button, Segmented, Spin } from 'antd'
+import { FriendlyErrorAlert } from './FriendlyErrorAlert'
 import {
   CheckOutlined,
   CopyOutlined,
@@ -176,7 +177,7 @@ export function WechatCaptureFallback({
           {statusText(state as LayoutCaptureStatus, purpose)}
         </div>
       )}
-      {state === 'error' && error && <Alert type="error" showIcon message={error} />}
+      {state === 'error' && error && <FriendlyErrorAlert error={error} context="import" title="页面抓取失败" />}
       {!['missing', 'upgrade_required', 'checking'].includes(state) && (
         <div className="layout-capture-actions">
           <Button icon={<ExportOutlined />} href={verification.url} target="_blank" rel="noreferrer">打开微信文章</Button>

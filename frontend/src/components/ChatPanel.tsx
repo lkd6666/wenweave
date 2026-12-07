@@ -73,6 +73,9 @@ import {
   AiWebSearch,
 } from './AiOutput'
 import { aiDiffRows } from './aiOutputDiff'
+import { FriendlyErrorDetails } from './FriendlyErrorAlert'
+import { formatUserError, splitAssistantFailureContent } from '../utils/userError'
+import type { ErrorContextKind } from '../utils/userError'
 
 const { Text } = Typography
 
@@ -80,6 +83,8 @@ export interface ChatRunNotice {
   kind: 'retrying' | 'error' | 'success' | 'info'
   title: string
   detail: string
+  errorContext?: ErrorContextKind
+  rawDetail?: string | null
   attempt?: number
   maxAttempts?: number
   operationId?: string
@@ -1385,16 +1390,26 @@ export default function ChatPanel({
           />
         ))}
 
-        {conversationError && (
-          <article className="chat-turn chat-turn-assistant chat-turn-error">
-            <div className="chat-turn-body">
-              <div className="chat-turn-bubble">
-                <AgentRunNotice notice={{ kind: 'error', title: '对话请求未完成', detail: conversationError }} />
+        {(() => {
+          if (!conversationError) return null
+          const lastMessage = messages[messages.length - 1]
+          if (lastMessage?.role === 'assistant') {
+            const lastFailure = splitAssistantFailureContent(lastMessage.content).failureMessage
+            if (lastFailure && (lastFailure === conversationError.trim() || lastMessage.content.includes(conversationError.trim()))) {
+              return null
+            }
+          }
+          return (
+            <article className="chat-turn chat-turn-assistant chat-turn-error">
+              <div className="chat-turn-body">
+                <div className="chat-turn-bubble">
+                  <AgentRunNotice notice={{ kind: 'error', title: '对话请求未完成', detail: conversationError, errorContext: 'chat' }} />
+                </div>
+                <div className="chat-turn-meta"><span>排版助手</span></div>
               </div>
-              <div className="chat-turn-meta"><span>排版助手</span></div>
-            </div>
-          </article>
-        )}
+            </article>
+          )
+        })()}
 
         {recoveryNotice && <div className="chat-recovery-notice">
           <AgentRunNotice notice={recoveryNotice} />
@@ -2061,11 +2076,22 @@ export function AgentRunNotice({ notice }: { notice: ChatRunNotice }) {
     }
   }, [notice.kind, notice.retryDelaySeconds, notice.retryStartedAtMs])
 
+  const formattedError = notice.kind === 'error'
+    ? formatUserError(notice.detail, {
+        context: notice.errorContext ?? 'chat',
+        fallbackTitle: notice.title,
+      })
+    : null
+  const errorRawDetail = formattedError
+    ? (notice.rawDetail !== undefined ? notice.rawDetail : formattedError.rawDetail)
+    : null
   const formattedRetryRemaining = retryRemainingSeconds === null
     ? notice.phase === 'attempting' ? '正在请求，等待响应' : ''
     : retryRemainingSeconds <= 0 ? '等待时间已到，正在确认请求进度' : `${retryRemainingSeconds.toFixed(2).replace(/\.?(0+)$/, '')} 秒后重试`
-  const fullDetail = formattedRetryRemaining ? `${detail.replace(/[。；;]+$/u, '')}；${formattedRetryRemaining}。` : detail
-  const collapsible = fullDetail.length > 220
+  const fullDetail = formattedError
+    ? formattedError.summary
+    : formattedRetryRemaining ? `${detail.replace(/[。；;]+$/u, '')}；${formattedRetryRemaining}。` : detail
+  const collapsible = !formattedError && fullDetail.length > 220
   const displayedDetail = collapsible && !detailExpanded
     ? `${fullDetail.slice(0, 220).trimEnd()}…`
     : fullDetail
@@ -2085,7 +2111,10 @@ export function AgentRunNotice({ notice }: { notice: ChatRunNotice }) {
             : <ExclamationCircleFilled />}
       <div className="chat-run-notice-copy">
         <div className="chat-run-notice-title">
-          <strong>{notice.title}</strong>
+          <strong>{formattedError ? formattedError.title : notice.title}</strong>
+          {formattedError?.suggestSwitchModel && (
+            <Tag color="orange" className="friendly-error-switch-tag">建议更换模型或供应商</Tag>
+          )}
           {retryLabel && <span>{retryLabel}</span>}
         </div>
         <div className={`chat-run-notice-detail${collapsible ? ' is-collapsible' : ''}`}>
@@ -2102,6 +2131,7 @@ export function AgentRunNotice({ notice }: { notice: ChatRunNotice }) {
             </Button>
           )}
         </div>
+        {errorRawDetail && <FriendlyErrorDetails rawDetail={errorRawDetail} compact />}
       </div>
     </div>
   )
@@ -2510,7 +2540,30 @@ function AssistantTurnTimeline({
           ]}
         />
       )}
-      {finalContent && <AiTextResponse><div className="assistant-turn-final-content"><MemoMarkdownContent content={finalContent} /></div></AiTextResponse>}
+      {finalContent && (() => {
+        const split = streaming ? { bodyContent: finalContent, failureMessage: null } : splitAssistantFailureContent(finalContent)
+        return (
+          <>
+            {split.bodyContent && (
+              <AiTextResponse>
+                <div className="assistant-turn-final-content"><MemoMarkdownContent content={split.bodyContent} /></div>
+              </AiTextResponse>
+            )}
+            {split.failureMessage && (
+              <div className="assistant-turn-failure-notice">
+                <AgentRunNotice
+                  notice={{
+                    kind: 'error',
+                    title: '本轮执行未完成',
+                    detail: split.failureMessage,
+                    errorContext: 'chat',
+                  }}
+                />
+              </div>
+            )}
+          </>
+        )
+      })()}
     </div>
   )
 }

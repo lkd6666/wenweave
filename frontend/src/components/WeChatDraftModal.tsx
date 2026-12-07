@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useOperationScope } from '../hooks/useOperationScope'
+import { FriendlyErrorAlert } from './FriendlyErrorAlert'
 import ReactCrop, { centerCrop, makeAspectCrop, type PercentCrop } from 'react-image-crop'
 import 'react-image-crop/dist/ReactCrop.css'
 import {
@@ -479,7 +480,9 @@ export default function WeChatDraftModal({
         <span>{draftPushProgress.percent}%</span>
       </div>
       <Progress percent={draftPushProgress.percent} status={draftPushProgress.status === 'exception' ? 'exception' : draftPushProgress.status === 'success' ? 'success' : 'active'} showInfo={false} />
-      <div className="wechat-draft-progress-detail">{draftPushProgress.detail}</div>
+      {draftPushProgress.status === 'exception'
+        ? <FriendlyErrorAlert error={draftPushProgress.detail} context="wechat" title="推送未完成" compact />
+        : <div className="wechat-draft-progress-detail">{draftPushProgress.detail}</div>}
       <Steps className="wechat-draft-progress-steps" size="small" responsive={false} current={DRAFT_PUSH_STAGE_INDEX[draftPushProgress.stage]} items={DRAFT_PUSH_STEPS} />
       <ol className="wechat-draft-progress-log" aria-label="推送执行明细">
         {draftPushActivities.map((activity, index) => {
@@ -540,7 +543,7 @@ export default function WeChatDraftModal({
       )}
     >
       {refreshingData && <Alert type="info" showIcon message="正在刷新文章、封面和公众号信息…" style={{ marginBottom: 16 }} />}
-      {refreshError && <Alert type="error" showIcon message={`刷新推送信息失败：${refreshError}，请重新加载后再试。`} style={{ marginBottom: 16 }} />}
+      {refreshError && <FriendlyErrorAlert error={refreshError} context="wechat" title="刷新推送信息失败" fallbackSummary="刷新推送信息失败，请重新加载后再试。" style={{ marginBottom: 16 }} />}
       {disabled && <Alert type="warning" showIcon message="正文有未保存修改，请先保存后再推送，以确保草稿使用当前内容。" style={{ marginBottom: 16 }} />}
       {!refreshingData && availableAccounts.length === 0 && <Alert type="warning" showIcon message="暂无可用公众号账号。请联系管理员配置账号并授予推送权限。" style={{ marginBottom: 16 }} />}
       <Form
@@ -679,7 +682,11 @@ export default function WeChatDraftModal({
                     </Space>
                     <div>{item.article_title}</div>
                     {item.status === 'succeeded' && item.media_id && <div className="wechat-draft-history-detail">media_id: {item.media_id}</div>}
-                    {item.status === 'failed' && <div className="wechat-draft-history-error">{item.error_message}</div>}
+                    {item.status === 'failed' && (
+                      <div className="wechat-draft-history-error">
+                        <FriendlyErrorAlert error={item.error_message} context="wechat" title="同步失败" compact />
+                      </div>
+                    )}
                   </div>
                 </List.Item>
               )}

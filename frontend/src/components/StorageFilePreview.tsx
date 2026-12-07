@@ -1,6 +1,7 @@
 import { checkWordExpansion } from '../imports/wordArchiveLimits'
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Empty, Segmented, Spin } from 'antd'
+import { Empty, Segmented, Spin } from 'antd'
+import { FriendlyErrorAlert } from './FriendlyErrorAlert'
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
 import MarkdownContent from './MarkdownContent'
 import {
@@ -84,7 +85,7 @@ function DocxPreview({ filename, size, url }: Pick<StorageFilePreviewProps, 'fil
   return (
     <div className="storage-document-scroll">
       {loading && <div className="storage-preview-loading"><Spin description="正在渲染 Word 文件…" /></div>}
-      {error && <Alert type="error" showIcon message={error} />}
+      {error && <FriendlyErrorAlert error={error} context="storage" title="文件预览加载失败" />}
       <div ref={hostRef} className={loading || error ? 'storage-docx-render is-hidden' : 'storage-docx-render'} />
     </div>
   )
@@ -155,7 +156,7 @@ function PdfPreview({ filename, size, url }: Pick<StorageFilePreviewProps, 'file
   return (
     <div className="storage-pdf-scroll">
       {loading && <div className="storage-preview-loading"><Spin description={progress} /></div>}
-      {error && <Alert type="error" showIcon message={error} />}
+      {error && <FriendlyErrorAlert error={error} context="storage" title="文件预览加载失败" />}
       <div ref={hostRef} className={loading || error ? 'storage-pdf-render is-hidden' : 'storage-pdf-render'} />
     </div>
   )
@@ -196,7 +197,7 @@ function TextPreview({ filename, size, url, markdown }: Pick<StorageFilePreviewP
   }, [filename, size, url])
 
   if (loading) return <div className="storage-preview-loading"><Spin description={markdown ? '正在加载 Markdown 文件…' : '正在加载文本文件…'} /></div>
-  if (error) return <Alert type="error" showIcon message={error} />
+  if (error) return <FriendlyErrorAlert error={error} context="storage" title="文件预览加载失败" />
 
   if (!markdown) {
     return <pre className="storage-text-preview"><code>{content}</code></pre>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Alert, Modal, Progress, Spin, Tag } from 'antd'
+import { FriendlyErrorAlert } from './FriendlyErrorAlert'
 import { FilePdfOutlined, FileTextOutlined, FileWordOutlined } from '@ant-design/icons'
 import type { DirectImportProgress } from '../imports/directImportUpload'
 import { parseImportFile } from '../imports/documentImportParser'
@@ -115,7 +116,7 @@ export default function ImportReviewModal({ file, open, importing, progress, imp
           <div style={{ color: '#667085', fontSize: 13 }}>{progress.detail}</div>
         </div>
       )}
-      {importError && !importing && <Alert style={{ marginTop: 16 }} type="error" showIcon message="导入失败" description={importError} />}
+      {importError && !importing && <FriendlyErrorAlert style={{ marginTop: 16 }} error={importError} context="import" title="导入失败" />}
     </Modal>
   )
 }

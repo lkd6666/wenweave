@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Alert, Button, Checkbox, Empty, Input, Modal, Segmented, Select, Spin, Tag } from 'antd'
+import { Button, Checkbox, Empty, Input, Modal, Segmented, Select, Spin, Tag } from 'antd'
+import { FriendlyErrorAlert } from './FriendlyErrorAlert'
 import { CheckOutlined, EyeOutlined, LoadingOutlined, SettingOutlined } from '@ant-design/icons'
 import { gzhThemesApi } from '../api/gzhThemes'
 import { ApiError } from '../api/client'
@@ -222,7 +223,7 @@ export default function ThemeGalleryModal({
         className="theme-gallery-modal"
         footer={null}
       >
-        {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} />}
+        {error && <FriendlyErrorAlert error={error} context="theme" title="主题加载失败" style={{ marginBottom: 12 }} />}
         {loading ? <div className="theme-gallery-loading"><Spin /></div> : (
           <div className="theme-gallery-layout">
             <section className="theme-gallery-browser">

@@ -23,6 +23,7 @@ import type { AgentRunTimeline, ReaskConflictResolution, ThinkingEffort, Thinkin
 import { ApiError } from '../api/client'
 import { abortableDelay, isRetryable, retryDelayMs } from '../utils/retry'
 import { retryNotice } from '../utils/retryNotice'
+import { showFriendlyErrorToast } from '../utils/friendlyErrorFeedback'
 import type { UploadProgress } from '../api/client'
 import { runImageUploads } from '../utils/imageUpload'
 import useImageUploadProgress from '../hooks/useImageUploadProgress'
@@ -2391,10 +2392,10 @@ export default function EditorPage() {
             setStreamNotice({ kind: 'success', title: '部分完成', detail: '已保留部分排版修改。' })
             setThinkingStatus('已保留部分排版修改')
           } else if (evt.data.partial && evt.data.partial_save_state === 'conflict') {
-            setStreamNotice({ kind: 'error', title: '部分完成但未保存', detail: '文档已被其他修改更新，候选排版未自动覆盖。' })
+            setStreamNotice({ kind: 'error', title: '部分完成但未保存', detail: '文档已被其他修改更新，候选排版未自动覆盖。', errorContext: 'general' })
             setThinkingStatus('部分修改未自动保存，原因是文档冲突')
           } else if (evt.data.partial && evt.data.partial_save_state === 'unavailable') {
-            setStreamNotice({ kind: 'error', title: '部分完成，保存状态未知', detail: '终态保存暂时不可用，请刷新文档确认当前内容。' })
+            setStreamNotice({ kind: 'error', title: '部分完成，保存状态未知', detail: '终态保存暂时不可用，请刷新文档确认当前内容。', errorContext: 'general' })
             setThinkingStatus('部分修改的保存状态暂时无法确认')
           } else {
             setStreamNotice(null)
@@ -2441,7 +2442,7 @@ export default function EditorPage() {
           completed = true
           break
         } else if (evt.event === 'error') {
-          setStreamNotice({ kind: 'error', title: '本轮执行失败', detail: evt.data.message })
+          setStreamNotice({ kind: 'error', title: '本轮执行失败', detail: evt.data.message, errorContext: 'chat' })
           setThinkingStatus(null)
         }
       }
@@ -3250,9 +3251,9 @@ export default function EditorPage() {
         setContextStats(null)
         return
       }
-      setStreamNotice({ kind: 'error', title: '上下文压缩失败', detail: err instanceof Error ? err.message : '可稍后重试' })
+      setStreamNotice({ kind: 'error', title: '上下文压缩失败', detail: err instanceof Error ? err.message : '可稍后重试', errorContext: 'compaction' })
       setContextStats(null)
-      message.error(err instanceof ApiError ? String(err.detail) : '上下文压缩失败，可稍后重试')
+      showFriendlyErrorToast(err, { context: 'compaction', title: '上下文压缩失败', fallbackSummary: '上下文压缩失败，请稍后重试或更换模型。' })
     } finally {
       if (compactionControllerRef.current === controller) compactionControllerRef.current = null
     }

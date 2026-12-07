@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { showFriendlyErrorModal, showFriendlyErrorToast } from '../../utils/friendlyErrorFeedback'
 import dayjs from 'dayjs'
 import {
   Alert,
@@ -638,10 +639,10 @@ export default function AdminModelsPage() {
       if (result.success) {
         message.success(result.message)
       } else {
-        Modal.error({ title: '连接测试失败', content: result.message })
+        showFriendlyErrorModal(result.message, { context: 'model_test', title: '模型连接测试失败' })
       }
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '测试连接请求失败')
+      showFriendlyErrorToast(err, { context: 'model_test', title: '模型连接测试失败', fallbackSummary: '测试连接请求失败，请检查网络或更换模型供应商。' })
     } finally {
       setTestingKey(null)
     }

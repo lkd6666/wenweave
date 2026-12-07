@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Button, Modal, Space, Spin, Typography } from 'antd'
+import { Button, Modal, Space, Spin, Typography } from 'antd'
+import { FriendlyErrorAlert } from './FriendlyErrorAlert'
 import { FileTextOutlined } from '@ant-design/icons'
 import type { ChatTextAttachmentDraft } from '../types'
 import { chatTextsApi } from '../api/chatTexts'
@@ -42,7 +43,7 @@ export default function TextAttachmentList({ items, onRemove, onRetry }: {
               : <Button size="small" type="link" onClick={() => { void load(item) }}>查看文本</Button>}
           {onRemove && <Button size="small" type="text" disabled={item.status === 'uploading'} onClick={() => onRemove(item)} aria-label={`移除 ${item.filename}`}>移除</Button>}
         </Space>
-        {item.error && <Alert type="error" message={item.error} showIcon />}
+        {item.error && <FriendlyErrorAlert error={item.error} context="import" title="附件处理失败" compact />}
       </div>)}
     </div>
     <Modal open={Boolean(selected) && selectedPresent} title={selected?.filename} width={800}
@@ -52,7 +53,7 @@ export default function TextAttachmentList({ items, onRemove, onRetry }: {
         <Button disabled={loading || page?.next_cursor == null} onClick={() => {
           if (selected && page?.next_cursor != null) void load(selected, page.next_cursor)
         }}>下一段</Button></Space>}>
-      {error && <Alert type="error" message={error} />}
+      {error && <FriendlyErrorAlert error={error} context="import" title="附件读取失败" compact />}
       <Spin spinning={loading}><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '60vh', overflow: 'auto', minHeight: 100 }}>{page?.content ?? ''}</pre></Spin>
       {page && <small>字符 {page.start}–{page.end} / {page.characters}</small>}
     </Modal>

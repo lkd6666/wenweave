@@ -1,6 +1,7 @@
 import { checkWordExpansion } from '../imports/wordArchiveLimits'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Button, Modal, Spin, Typography } from 'antd'
+import { Button, Modal, Spin, Typography } from 'antd'
+import { FriendlyErrorAlert } from './FriendlyErrorAlert'
 import { DownloadOutlined } from '@ant-design/icons'
 import { documentsApi } from '../api/documents'
 import type { DocumentSourceAccess } from '../api/documents'
@@ -74,7 +75,7 @@ function DocxSourcePreview({ source }: { source: DocumentSourceAccess }) {
   return (
     <div className="source-original-scroll">
       {loading && <div className="import-preview-loading"><Spin description="正在渲染 Word 原文件…" /></div>}
-      {error && <Alert type="error" showIcon message={error} />}
+      {error && <FriendlyErrorAlert error={error} context="storage" title="原文预览加载失败" />}
       <div ref={hostRef} className={loading || error ? 'source-docx-render is-hidden' : 'source-docx-render'} />
     </div>
   )
@@ -108,7 +109,7 @@ function MarkdownSourcePreview({ source }: { source: DocumentSourceAccess }) {
   }, [source.url])
 
   if (loading) return <div className="import-preview-loading"><Spin description="正在加载 Markdown 原文件…" /></div>
-  if (error) return <Alert type="error" showIcon message={error} />
+  if (error) return <FriendlyErrorAlert error={error} context="storage" title="原文预览加载失败" />
   return <pre className="source-markdown-code"><code>{content}</code></pre>
 }
 
@@ -169,7 +170,7 @@ export default function SourceDocumentModal({ documentId, currentHtml, open, onC
             {loading ? (
               <div className="import-preview-loading"><Spin description="正在加载原文件…" /></div>
             ) : error ? (
-              <Alert type="error" showIcon message={error} />
+              <FriendlyErrorAlert error={error} context="storage" title="原文预览加载失败" />
             ) : source ? (
               <OriginalSourcePreview source={source} />
             ) : null}

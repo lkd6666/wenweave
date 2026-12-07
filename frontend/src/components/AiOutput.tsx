@@ -1,6 +1,10 @@
 import { DownOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons'
+import { Tag } from 'antd'
 import { memo, useEffect, useState } from 'react'
 import type { CSSProperties, ReactNode, UIEvent } from 'react'
+import { FriendlyErrorDetails } from './FriendlyErrorAlert'
+import { formatUserError } from '../utils/userError'
+import type { ErrorContextKind } from '../utils/userError'
 import type { AiDiffRow } from './aiOutputDiff'
 import './ai-output.css'
 
@@ -317,11 +321,37 @@ export function AiComparisonTable({ rows }: { rows: Array<{ label: string; value
   return <div className="aicss-comparison-table aicss-comparison-summary">{rows.map((row) => <div key={row.label}><span>{row.label}</span><strong className={row.tone ? `is-${row.tone}` : ''}>{row.value}</strong></div>)}</div>
 }
 
-export function AiImageGeneration({ status, title, detail, children }: { status: AiOutputStatus; title: string; detail?: string; children?: ReactNode }) {
+export function AiImageGeneration({
+  status,
+  title,
+  detail,
+  errorContext = 'image',
+  children,
+}: {
+  status: AiOutputStatus
+  title: string
+  detail?: string
+  errorContext?: ErrorContextKind
+  children?: ReactNode
+}) {
+  const formattedError = status === 'error' && detail
+    ? formatUserError(detail, { context: errorContext, fallbackTitle: title })
+    : null
+  const displayTitle = formattedError ? formattedError.title : title
+  const displayDetail = formattedError ? formattedError.summary : detail
   return (
     <section className={`aicss-image-generation is-${status}`} role={status === 'error' ? 'alert' : 'status'}>
       <div className="aicss-image-generation-canvas" aria-hidden="true"><span /><span /><span /></div>
-      <div><strong>{title}</strong>{detail && <small>{detail}</small>}</div>
+      <div className="aicss-image-generation-copy">
+        <div className="aicss-image-generation-head">
+          <strong>{displayTitle}</strong>
+          {formattedError?.suggestSwitchModel && (
+            <Tag color="orange" className="friendly-error-switch-tag">建议更换模型或供应商</Tag>
+          )}
+        </div>
+        {displayDetail && <small>{displayDetail}</small>}
+        {formattedError?.rawDetail && <FriendlyErrorDetails rawDetail={formattedError.rawDetail} compact />}
+      </div>
       {status === 'running' && <AiOrbs label="" />}
       {children && <div className="aicss-image-generation-body">{children}</div>}
     </section>

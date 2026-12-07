@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { showFriendlyErrorModal } from '../../utils/friendlyErrorFeedback'
 import {
   Alert,
   Button,
@@ -241,7 +242,7 @@ export default function AdminStoragePage() {
     try {
       const result = await storageApi.test()
       if (result.success) message.success(result.message)
-      else Modal.error({ title: '连接测试失败', content: result.message })
+      else showFriendlyErrorModal(result.message, { context: 'storage', title: '对象存储连接测试失败' })
     } catch (err) {
       message.error(err instanceof ApiError ? String(err.detail) : '测试连接请求失败')
     } finally {
@@ -270,7 +271,7 @@ export default function AdminStoragePage() {
       )
       const result = await storageApi.verifyDirectUploadCheck(check.object_key)
       if (result.success) message.success(result.message)
-      else Modal.error({ title: '浏览器直传校验失败', content: result.message })
+      else showFriendlyErrorModal(result.message, { context: 'storage', title: '浏览器直传校验失败' })
     } catch (err) {
       message.error(err instanceof ApiError ? String(err.detail) : err instanceof Error ? err.message : '浏览器直传检查失败')
     } finally {

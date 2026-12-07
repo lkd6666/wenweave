@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { showFriendlyErrorModal } from '../../utils/friendlyErrorFeedback'
 import {
   Alert,
   Button,
@@ -117,7 +118,7 @@ export default function AdminWeChatAccountsPage() {
     try {
       const result = await wechatAccountsApi.test(account.id)
       if (result.success) message.success(result.message)
-      else Modal.error({ title: '连接测试失败', content: result.message })
+      else showFriendlyErrorModal(result.message, { context: 'wechat', title: '公众号连接测试失败' })
     } catch (err) {
       message.error(err instanceof ApiError ? String(err.detail) : '连接测试请求失败')
     } finally {

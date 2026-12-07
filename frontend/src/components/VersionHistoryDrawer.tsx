@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type Ref } from 'react'
-import { Alert, Button, Checkbox, Drawer, Empty, Form, Grid, Input, List, Modal, Popconfirm, Radio, Select, Spin, Tag, Tooltip, Typography, message } from 'antd'
+import { Button, Checkbox, Drawer, Empty, Form, Grid, Input, List, Modal, Popconfirm, Radio, Select, Spin, Tag, Tooltip, Typography, message } from 'antd'
+import { FriendlyErrorAlert } from './FriendlyErrorAlert'
 import { ArrowLeftOutlined, CopyOutlined, EyeOutlined, HistoryOutlined, RollbackOutlined, SwapOutlined } from '@ant-design/icons'
 import { documentGroupsApi } from '../api/documentGroups'
 import { documentsApi } from '../api/documents'
@@ -280,7 +281,7 @@ function VersionComparisonModal({
       {loading ? (
         <div className="version-history-loading"><Spin description="正在加载比较版本…" /></div>
       ) : error ? (
-        <Alert type="error" showIcon message={error} />
+        <FriendlyErrorAlert error={error} title="版本历史加载失败" />
       ) : leftVersion && rightVersion ? (
         <div className="version-comparison-layout">
           <section className="version-comparison-pane" aria-label={`版本 v${leftVersion.version_number}`}>

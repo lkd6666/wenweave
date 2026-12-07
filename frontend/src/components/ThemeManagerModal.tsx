@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { FriendlyErrorAlert } from './FriendlyErrorAlert'
+import { formatUserError } from '../utils/userError'
 import {
   Alert,
   Button,
@@ -74,8 +76,8 @@ function splitScenarios(value: string) {
   return value.split(/[，,\n]/).map((item) => item.trim()).filter(Boolean).slice(0, 12)
 }
 
-function isModelConnectionError(value: string) {
-  return /connection|connect|network|timeout|temporarily unavailable|service unavailable|bad gateway/i.test(value)
+function isUpstreamThemeError(value: string) {
+  return formatUserError(value, { context: 'theme' }).isUpstream
 }
 
 function versionLabel(version: GzhThemeVersion) {
@@ -203,7 +205,7 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
       return
     }
     const previousFailure = generation?.status === 'failed' ? generation.error_message.trim() : ''
-    const previousValidationFeedback = previousFailure && !isModelConnectionError(previousFailure) ? previousFailure : ''
+    const previousValidationFeedback = previousFailure && !isUpstreamThemeError(previousFailure) ? previousFailure : ''
     const brief = [
       wizard.brief.trim(),
       previousValidationFeedback ? `上一轮服务端校验反馈（必须修复）：${previousValidationFeedback}` : '',
@@ -339,7 +341,7 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
           <Button type="primary" icon={<PlusOutlined />} onClick={() => openWizard()} disabled={!models.length}>新建模板</Button>
         </div>
         {!models.length && <Alert type="info" showIcon message="暂无可用 AI 模型，请联系管理员配置" style={{ marginBottom: 12 }} />}
-        {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} />}
+        {error && <FriendlyErrorAlert error={error} context="theme" title="主题操作失败" style={{ marginBottom: 12 }} />}
         {loading ? <div className="theme-manager-loading"><Spin /></div> : themes.length ? (
           <div className="theme-manager-grid">
             {themes.map((theme) => {
@@ -449,13 +451,21 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
                 />
               </div>
             )}
-            {generation?.status === 'failed' && (
-              <>
-                <AiImageGeneration status="error" title={isModelConnectionError(generation.error_message) ? '模型连接已中断' : '主题生成未通过检查'} detail={generation.error_message || '请调整风格描述后再次生成。'} />
-                {!isModelConnectionError(generation.error_message) && <Input.TextArea value={adjustment} onChange={(event) => setAdjustment(event.target.value)} autoSize={{ minRows: 2, maxRows: 4 }} maxLength={2000} placeholder="补充调整要求，例如：所有容器使用 section，不要使用 div" />}
-                <div className="theme-wizard-result-actions"><Button icon={<ReloadOutlined />} loading={generationBusy} onClick={() => void createGeneration(adjustment)}>{isModelConnectionError(generation.error_message) ? '重新连接模型' : '按检查结果修复'}</Button></div>
-              </>
-            )}
+            {generation?.status === 'failed' && (() => {
+              const upstreamFailed = isUpstreamThemeError(generation.error_message)
+              return (
+                <>
+                  <AiImageGeneration
+                    status="error"
+                    errorContext="theme"
+                    title={upstreamFailed ? '上游模型请求失败' : '主题生成未通过检查'}
+                    detail={generation.error_message || '请调整风格描述后再次生成。'}
+                  />
+                  {!upstreamFailed && <Input.TextArea value={adjustment} onChange={(event) => setAdjustment(event.target.value)} autoSize={{ minRows: 2, maxRows: 4 }} maxLength={2000} placeholder="补充调整要求，例如：所有容器使用 section，不要使用 div" />}
+                  <div className="theme-wizard-result-actions"><Button icon={<ReloadOutlined />} loading={generationBusy} onClick={() => void createGeneration(adjustment)}>{upstreamFailed ? '重试生成' : '按检查结果修复'}</Button></div>
+                </>
+              )
+            })()}
             {generation?.status === 'cancelled' && <AiImageGeneration status="cancelled" title="主题生成已停止" detail="可调整要求后重新生成。" />}
             {generation?.status === 'succeeded' && (
               <>

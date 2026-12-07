@@ -5,6 +5,7 @@ import {
   ReloadOutlined,
 } from '@ant-design/icons'
 import { layoutReferencesApi } from '../api/layoutReferences'
+import { FriendlyErrorAlert } from './FriendlyErrorAlert'
 import { ApiError } from '../api/client'
 import type { LayoutReferenceImitationStrength, LayoutReferencePreview } from '../types'
 import {
@@ -286,7 +287,7 @@ export default function LayoutImitationModal({
           <Button loading={parsing} icon={<ReloadOutlined />} onClick={() => { void parseReference() }}>解析粘贴内容</Button>
         </>}
         {!modelAvailable && <Alert type="warning" showIcon message="请先在排版助手中选择可用模型" />}
-        {error && <Alert type="error" showIcon message={error} />}
+        {error && <FriendlyErrorAlert error={error} context="layout" title="参考排版提取失败" />}
         {parsing && <div className="layout-imitation-loading"><Spin tip={inputMode !== 'url' && downloadExternalImages ? '正在转存外部图片并提取参考排版…' : '正在提取参考排版…'} /></div>}
         {wechatFallback && !parsing && (
           <WechatCaptureFallback

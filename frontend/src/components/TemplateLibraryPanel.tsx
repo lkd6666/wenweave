@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Empty, Input, Modal, Pagination, Popconfirm, Segmented, Select, Spin, Tooltip, message } from 'antd'
+import { FriendlyErrorAlert } from './FriendlyErrorAlert'
 import {
   AppstoreAddOutlined,
   CheckOutlined,
@@ -568,7 +569,7 @@ export default function TemplateLibraryPanel({
               <Button aria-label="管理分类" type="text" size="small" icon={<FolderOpenOutlined />} onClick={() => setCategoryManagerOpen(true)} />
             </Tooltip>
           </div>
-          {error && <Alert type="error" showIcon message={error} action={<Button size="small" onClick={() => void loadTemplates()}>重试</Button>} />}
+          {error && <FriendlyErrorAlert error={error} title="加载组件失败" action={<Button size="small" onClick={() => void loadTemplates()}>重试</Button>} />}
           {loading ? <div className="resource-library-loading"><Spin size="small" /></div> : templates.length ? (
             <>
               <Pagination
@@ -637,7 +638,7 @@ export default function TemplateLibraryPanel({
               </Tooltip>
             </div>
           )}
-          {themeError && <Alert type="error" showIcon message={themeError} action={<Button size="small" onClick={() => void loadThemes()}>重试</Button>} />}
+          {themeError && <FriendlyErrorAlert error={themeError} title="加载主题失败" action={<Button size="small" onClick={() => void loadThemes()}>重试</Button>} />}
           {themeLoading ? <div className="resource-library-loading"><Spin size="small" /></div> : themeItems.length ? (
             <div className="theme-library-preview-list">
               {themeItems.map((theme) => {
@@ -718,7 +719,7 @@ export default function TemplateLibraryPanel({
                     <Button type="primary" icon={generationIsActive ? <LoadingOutlined spin /> : <SendOutlined />} loading={generationSubmitting} disabled={generationIsActive || !generationModelId} onClick={() => void generateTemplate()}>生成组件</Button>
                     {generationIsActive && <Button onClick={() => void cancelGeneration()}>取消生成</Button>}
                   </div>
-                  {generation && generation.status === 'failed' && <Alert type="error" showIcon message={generation.error_message || '模板生成失败'} />}
+                  {generation && generation.status === 'failed' && <FriendlyErrorAlert error={generation.error_message || '模板生成失败'} context="template" title="组件生成失败" />}
                   {generation && generation.status === 'cancelled' && <Alert type="info" showIcon message="已取消模板生成" />}
                   {generation && generation.status === 'succeeded' && <Alert type="success" showIcon message="生成完成，请确认名称、分类和右侧预览后保存。" />}
                   {generationIsActive && <div className="template-generation-status"><Spin size="small" /> 正在生成静态公众号组件…</div>}

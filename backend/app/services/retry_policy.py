@@ -167,14 +167,16 @@ def retry_event(*, operation_id: str, scope: str, phase: str, attempt: int,
                 retry_after: float | None = None, **extra) -> dict[str, Any]:
     detail = failure_detail(reason)
     if phase == "exhausted":
+        is_upstream_scope = scope in {"model", "compaction"} or reason.startswith("upstream_")
+        switch_hint = "请稍后重试，或更换其他模型 / 模型供应商。" if is_upstream_scope else "请检查网络或服务状态后重试。"
         if extra.get("stop_reason") == "server_wait_limit":
-            detail = f"服务端要求等待 {retry_after:g} 秒，超过本操作的自动等待上限，已停止自动重试。"
+            detail = f"上游服务要求等待 {retry_after:g} 秒，超过自动等待上限，已停止自动重试。{switch_hint}"
         elif extra.get("stop_reason") == "time_budget":
-            detail = "本操作已达到重试时间预算，已停止自动重试。"
+            detail = f"本操作已达到重试时间上限，已停止自动重试。{switch_hint}"
         elif extra.get("stop_reason") == "permanent_error":
-            detail = "服务返回了无法自动恢复的错误，已停止自动重试。"
+            detail = f"服务返回了无法自动恢复的错误，已停止自动重试。{switch_hint}"
         else:
-            detail = "本操作已达到请求次数上限，已停止自动重试。"
+            detail = f"已达到最大自动重试次数，已停止自动重试。{switch_hint}"
     return {"event": "retry_status", "data": {
         "operation_id": operation_id, "scope": scope, "phase": phase,
         "attempt": attempt, "max_attempts": policy.max_attempts,

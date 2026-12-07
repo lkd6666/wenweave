@@ -5,6 +5,7 @@ import type { WebArticleImportPreview } from '../api/documents'
 import { frameDocumentWithNewWindowLinks, SANDBOX_ALLOW_NEW_WINDOW } from '../utils/frameLinks'
 import type { WechatVerificationDetail } from '../utils/layoutCaptureBridge'
 import { WechatCaptureFallback, type CaptureUiState } from './WechatCaptureFallback'
+import { FriendlyErrorAlert } from './FriendlyErrorAlert'
 
 interface LinkImportReviewModalProps {
   open: boolean
@@ -82,7 +83,7 @@ export default function LinkImportReviewModal({
         onPressEnter={requestPreview}
       />
       {loading && <div className="import-preview-loading"><Spin description="正在抓取文章与正文图片…" /></div>}
-      {error && !loading && <Alert style={{ marginTop: 16 }} type="error" showIcon message="链接导入失败" description={error} />}
+      {error && !loading && <FriendlyErrorAlert style={{ marginTop: 16 }} error={error} context="import" title="链接导入失败" />}
       {wechatFallback && !loading && (
         <WechatCaptureFallback
           verification={wechatFallback}

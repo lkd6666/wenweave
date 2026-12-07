@@ -16,7 +16,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--timeout-graceful-shutdown",
         type=float,
-        default=15.0,
+        default=5.0,
         help="Maximum seconds to wait for streaming requests during reload.",
     )
     parser.add_argument("--no-reload", action="store_true", help="Disable WatchFiles reload.")

@@ -367,7 +367,7 @@ export default function AdminStoragePage() {
           {getStoragePreviewKind(name) === 'image' && item.thumbnail_url ? (
             <Tooltip title="预览图片">
               <button className="storage-thumbnail" type="button" onClick={() => void handlePreview(item)}>
-                <img src={item.thumbnail_url} alt="" onError={(event) => { event.currentTarget.style.display = 'none' }} />
+                <img src={item.thumbnail_url} alt="" loading="lazy" decoding="async" onError={(event) => { event.currentTarget.style.display = 'none' }} />
                 <FileImageOutlined className="storage-thumbnail-fallback" />
               </button>
             </Tooltip>
@@ -487,7 +487,7 @@ export default function AdminStoragePage() {
                         <div className="storage-file-cell">
                           {getStoragePreviewKind(item.name) === 'image' && item.thumbnail_url ? (
                             <button className="storage-thumbnail" type="button" onClick={() => void handlePreview(item)}>
-                              <img src={item.thumbnail_url} alt="" onError={(event) => { event.currentTarget.style.display = 'none' }} />
+                              <img src={item.thumbnail_url} alt="" loading="lazy" decoding="async" onError={(event) => { event.currentTarget.style.display = 'none' }} />
                               <FileImageOutlined className="storage-thumbnail-fallback" />
                             </button>
                           ) : (

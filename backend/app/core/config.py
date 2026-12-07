@@ -134,6 +134,9 @@ class Settings(BaseSettings):
     MAX_DOCUMENT_HTML_BYTES: int = 10 * 1024 * 1024
     HEALTH_READINESS_TIMEOUT_SECONDS: float = 3.0
     SCHEMA_MIGRATION_LOCK_TIMEOUT_SECONDS: int = 60
+    # 正常重启时若 schema_migrations 已命中当前版本与模型指纹会自动跳过全量扫库；
+    # 仅在手工修库或怀疑历史库缺少字段/索引时临时设为 true 强制完整重跑。
+    FORCE_SCHEMA_MIGRATION: bool = False
 
     @property
     def is_production(self) -> bool:

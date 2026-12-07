@@ -57,6 +57,63 @@ TOOL_PREVIEW_BUDGET_MIGRATION = "20260816_tool_preview_10000"
 MYSQL_SCHEMA_LOCK_CONNECTION_TIMEOUT_SECONDS = 600
 
 
+def schema_fingerprint(metadata=None) -> str:
+    """Return a short deterministic fingerprint of the current ORM schema contract."""
+    if metadata is None:
+        import app.models  # noqa: F401 - ensure every model table is registered
+        from app.db.base import Base
+
+        metadata = Base.metadata
+    payload = [
+        [
+            table.name,
+            [
+                [
+                    column.name,
+                    column.type.__class__.__name__,
+                    getattr(column.type, "length", None),
+                    bool(column.nullable),
+                    bool(column.primary_key),
+                ]
+                for column in table.columns
+            ],
+            sorted(index.name or "" for index in table.indexes),
+        ]
+        for table in metadata.sorted_tables
+    ]
+    encoded = json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()[:16]
+
+
+def schema_contract_marker(metadata=None) -> str:
+    """Combine the explicit migration revision with the ORM metadata fingerprint."""
+    return f"{SCHEMA_REVISION}:{schema_fingerprint(metadata)}"
+
+
+def is_schema_up_to_date(bind=None, metadata=None) -> bool:
+    """Fast-path check used on startup to skip redundant full schema scans."""
+    target_engine = bind or engine
+    marker = schema_contract_marker(metadata)
+    try:
+        with target_engine.connect() as connection:
+            versions = set(
+                connection.execute(
+                    text("SELECT version FROM schema_migrations WHERE version IN (:revision, :marker)"),
+                    {"revision": SCHEMA_REVISION, "marker": marker},
+                )
+                .scalars()
+                .all()
+            )
+            if SCHEMA_REVISION not in versions or marker not in versions:
+                return False
+            admission_lock = connection.execute(
+                text("SELECT name FROM app_runtime_locks WHERE name = 'agent-admission'")
+            ).scalar()
+            return admission_lock == "agent-admission"
+    except SQLAlchemyError:
+        return False
+
+
 logger = logging.getLogger(__name__)
 
 
@@ -1836,6 +1893,14 @@ def migrate_schema() -> None:
                 "WHERE agent_runs.user_message_id = chat_messages.id"
                 ") WHERE created_by_id IS NULL"
             )
+        )
+
+        # Record the full metadata-aware contract marker only after every DDL
+        # and compatibility repair in this transaction succeeds so subsequent
+        # restarts with an unchanged schema can skip redundant inspector scans.
+        connection.execute(
+            text(f"{lock_insert} INTO schema_migrations (version) VALUES (:version)"),
+            {"version": schema_contract_marker()},
         )
 
 

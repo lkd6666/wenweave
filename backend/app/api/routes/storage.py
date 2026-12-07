@@ -153,6 +153,7 @@ def update_storage(payload: StorageConfigUpdate, db: Session = Depends(get_db)) 
         config.access_key_secret_encrypted = encrypt_secret(payload.access_key_secret)
     db.commit()
     db.refresh(config)
+    oss_client.clear_storage_client_cache()
     return _to_read(config)
 
 

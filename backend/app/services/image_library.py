@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from html import escape
 from html.parser import HTMLParser
 from threading import Lock
 from time import monotonic
-from urllib.parse import urlsplit
+from typing import Literal
 from uuid import uuid4
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.models.image_generation import (
     GeneratedImageAsset,
@@ -32,7 +35,8 @@ from app.services import local_uploads
 IMAGE_LIBRARY_SETTINGS_ID = 1
 _OSS_IMPORT_PREFIX = "yibanpaiban/direct-imports/"
 _SIGNED_URL_CACHE_TTL_SECONDS = 5 * 60
-_SIGNED_URL_CACHE_MAX_ITEMS = 512
+_SIGNED_URL_CACHE_MAX_ITEMS = 4096
+_DEFAULT_IMPORT_FAILURE_BACKOFF_SECONDS = 30 * 60
 _signed_read_url_cache: OrderedDict[tuple[int, str, str], tuple[float, str]] = OrderedDict()
 _signed_read_url_cache_lock = Lock()
 
@@ -50,12 +54,18 @@ class _ImageSourceParser(HTMLParser):
             self.sources.append(source)
 
 
-def get_or_create_settings(db: Session) -> ImageLibrarySettings:
+def get_or_create_settings_with_flag(db: Session) -> tuple[ImageLibrarySettings, bool]:
     settings = db.get(ImageLibrarySettings, IMAGE_LIBRARY_SETTINGS_ID)
     if settings is None:
         settings = ImageLibrarySettings(id=IMAGE_LIBRARY_SETTINGS_ID, mode=ImageLibraryMode.PERSONAL)
         db.add(settings)
         db.flush()
+        return settings, True
+    return settings, False
+
+
+def get_or_create_settings(db: Session) -> ImageLibrarySettings:
+    settings, _ = get_or_create_settings_with_flag(db)
     return settings
 
 
@@ -88,31 +98,50 @@ def _cached_signed_read_url(storage: StorageConfig, object_key: str) -> str:
     return url
 
 
-def refreshed_asset_url(db: Session, asset: ImageLibraryAsset) -> str:
+def refreshed_asset_url(
+    db: Session,
+    asset: ImageLibraryAsset,
+    *,
+    storage: StorageConfig | None = None,
+    storage_loaded: bool = False,
+) -> str:
     if asset.storage_mode != "oss":
         return asset.url
-    storage = db.query(StorageConfig).first()
-    if storage is None:
+    resolved_storage = storage if storage_loaded else db.query(StorageConfig).first()
+    if resolved_storage is None:
         return asset.url
     try:
-        return _cached_signed_read_url(storage, asset.object_key)
+        return _cached_signed_read_url(resolved_storage, asset.object_key)
     except Exception:
         return asset.url
 
 
-def asset_payload(db: Session, asset: ImageLibraryAsset, user: User, mode: ImageLibraryMode | None = None) -> dict:
+def asset_payload(
+    db: Session,
+    asset: ImageLibraryAsset,
+    user: User,
+    mode: ImageLibraryMode | None = None,
+    *,
+    storage: StorageConfig | None = None,
+    storage_loaded: bool = False,
+    owner_name: str | None = None,
+) -> dict:
     active_mode = mode or library_mode(db)
-    owner = db.get(User, asset.owner_id)
+    if owner_name is None:
+        owner = db.get(User, asset.owner_id)
+        resolved_owner_name = (owner.display_name or owner.username) if owner else "已删除用户"
+    else:
+        resolved_owner_name = owner_name
     return {
         "id": asset.id,
         "owner_id": asset.owner_id,
-        "owner_name": (owner.display_name or owner.username) if owner else "已删除用户",
+        "owner_name": resolved_owner_name,
         "document_id": asset.document_id,
         "generation_id": asset.generation_id,
         "generated_asset_id": asset.generated_asset_id,
         "name": asset.name,
         "source": asset.source.value if hasattr(asset.source, "value") else str(asset.source),
-        "url": refreshed_asset_url(db, asset),
+        "url": refreshed_asset_url(db, asset, storage=storage, storage_loaded=storage_loaded),
         "content_type": asset.content_type,
         "size": asset.size,
         "width": asset.width,
@@ -124,6 +153,37 @@ def asset_payload(db: Session, asset: ImageLibraryAsset, user: User, mode: Image
         # ``updated_at`` column before its MySQL default was repaired.
         "updated_at": asset.updated_at or asset.created_at,
     }
+
+
+def asset_payloads(
+    db: Session,
+    assets: Sequence[ImageLibraryAsset],
+    user: User,
+    mode: ImageLibraryMode | None = None,
+) -> list[dict]:
+    """Serialize library assets in batch without N+1 StorageConfig/User queries."""
+    if not assets:
+        return []
+    active_mode = mode or library_mode(db)
+    has_oss = any(asset.storage_mode == "oss" for asset in assets)
+    storage = db.query(StorageConfig).first() if has_oss else None
+    owner_ids = {asset.owner_id for asset in assets if asset.owner_id is not None}
+    owner_names: dict[int, str] = {}
+    if owner_ids:
+        rows = db.query(User.id, User.display_name, User.username).filter(User.id.in_(owner_ids)).all()
+        owner_names = {user_id: (display_name or username) for user_id, display_name, username in rows}
+    return [
+        asset_payload(
+            db,
+            asset,
+            user,
+            active_mode,
+            storage=storage,
+            storage_loaded=True,
+            owner_name=owner_names.get(asset.owner_id, "已删除用户"),
+        )
+        for asset in assets
+    ]
 
 
 def create_library_asset(
@@ -211,6 +271,20 @@ def _replace_image_url_reference(html: str, old_url: str, new_url: str) -> str:
     return html.replace(escape(old_url, quote=True), escape(new_url, quote=True)).replace(old_url, new_url)
 
 
+def _extract_oss_image_keys(html: str, storage: StorageConfig) -> set[str]:
+    if not html:
+        return set()
+    parser = _ImageSourceParser()
+    parser.feed(html)
+    parser.close()
+    keys: set[str] = set()
+    for source in parser.sources:
+        key = oss_client.storage_object_key_for_url(storage, source)
+        if key:
+            keys.add(key)
+    return keys
+
+
 def _replace_document_import_image(
     db: Session,
     document: Document | None,
@@ -218,63 +292,113 @@ def _replace_document_import_image(
     old_url: str,
     stored: StoredDocumentImage,
     storage: StorageConfig | None,
-) -> None:
-    if document is None or not document.current_html:
-        return
-    html = document.current_html
-    # Preserve crop/source attributes and any other references that use the
-    # exact URL persisted during import.
-    if old_url:
-        html = _replace_image_url_reference(html, old_url, stored.url)
+    *,
+    import_asset: DocumentImportAsset | None = None,
+) -> bool:
+    if document is None:
+        return False
+    original_html = document.current_html or ""
+    html = original_html
+    local_import_url: str | None = None
     if old_key.startswith("local/direct-imports/"):
-        import_asset = db.query(DocumentImportAsset).filter(DocumentImportAsset.object_key == old_key).first()
-        if import_asset is not None:
-            html = _replace_image_url_reference(html, f"/api/documents/import-assets/{import_asset.id}", stored.url)
-    elif storage is not None:
-        parser = _ImageSourceParser()
-        parser.feed(html)
-        parser.close()
-        for source in parser.sources:
-            if oss_client.storage_object_key_for_url(storage, source) == old_key:
-                html = _replace_image_url_reference(html, source, stored.url)
-    document.current_html = html
+        resolved_import_asset = import_asset or (
+            db.query(DocumentImportAsset).filter(DocumentImportAsset.object_key == old_key).first()
+        )
+        if resolved_import_asset is not None:
+            local_import_url = f"/api/documents/import-assets/{resolved_import_asset.id}"
+
+    if html:
+        # Preserve crop/source attributes and any other references that use the
+        # exact URL persisted during import.
+        if old_url:
+            html = _replace_image_url_reference(html, old_url, stored.url)
+        if local_import_url:
+            html = _replace_image_url_reference(html, local_import_url, stored.url)
+        elif storage is not None and not old_key.startswith("local/direct-imports/"):
+            parser = _ImageSourceParser()
+            parser.feed(html)
+            parser.close()
+            for source in parser.sources:
+                if oss_client.storage_object_key_for_url(storage, source) == old_key:
+                    html = _replace_image_url_reference(html, source, stored.url)
+
+    original_cover = document.wechat_cover_url or ""
+    cover = original_cover
+    if cover and len(stored.url) <= 2048:
+        if old_url and cover == old_url:
+            cover = stored.url
+        elif local_import_url and cover == local_import_url:
+            cover = stored.url
+        elif storage is not None and not old_key.startswith("local/direct-imports/"):
+            if oss_client.storage_object_key_for_url(storage, cover) == old_key:
+                cover = stored.url
+
+    values: dict[str, object] = {}
+    if html != original_html:
+        values["current_html"] = html
+    if cover != original_cover:
+        values["wechat_cover_url"] = cover
+    if not values:
+        return False
+
+    # Preserve Document.updated_at when background promotion silently swaps
+    # temporary direct-import image URLs for durable storage URLs.
+    values["updated_at"] = Document.updated_at
+    db.execute(
+        update(Document)
+        .where(Document.id == document.id)
+        .values(**values)
+        .execution_options(synchronize_session=False)
+    )
+    if "current_html" in values:
+        set_committed_value(document, "current_html", html)
+    if "wechat_cover_url" in values:
+        set_committed_value(document, "wechat_cover_url", cover)
+    return True
 
 
-def _promote_temporary_library_asset(
+def _promote_temporary_library_asset_status(
     db: Session,
     asset: ImageLibraryAsset,
     document: Document | None,
     storage: StorageConfig | None,
-) -> bool:
+    *,
+    import_asset: DocumentImportAsset | None = None,
+) -> Literal["promoted", "skipped", "failed"]:
     """Copy a direct-import object into durable image storage exactly once."""
     if not _is_temporary_import_key(asset.object_key):
-        return False
+        return "skipped"
     if document is not None:
         from app.models.agent_run import AgentRun, AgentRunStatus
+
         document = db.query(Document).filter(Document.id == document.id).populate_existing().with_for_update().first()
         if document is not None and db.query(AgentRun.id).filter(
             AgentRun.document_id == document.id,
-            AgentRun.status.in_([AgentRunStatus.PENDING, AgentRunStatus.RUNNING,
-                                AgentRunStatus.WAITING_FOR_INPUT, AgentRunStatus.CANCELLING]),
+            AgentRun.status.in_([
+                AgentRunStatus.PENDING,
+                AgentRunStatus.RUNNING,
+                AgentRunStatus.WAITING_FOR_INPUT,
+                AgentRunStatus.CANCELLING,
+            ]),
         ).with_for_update().first() is not None:
-            return False
+            return "skipped"
     if asset.storage_mode == "oss":
         if storage is None:
-            return False
+            return "failed"
         try:
             data = oss_client.get_object_bytes(storage, asset.object_key)
         except Exception:
-            return False
+            return "failed"
     else:
         try:
             data = local_uploads.local_path(asset.object_key).read_bytes()
         except (OSError, local_uploads.LocalUploadError):
-            return False
+            return "failed"
     try:
         image = local_uploads.inspect_image(data)
         stored = store_tracked_document_image(db, data, asset.name or "image")
     except (local_uploads.LocalUploadError, OSError, ValueError):
-        return False
+        return "failed"
     old_key = asset.object_key
     old_url = asset.url
     asset.object_key = stored.object_key
@@ -284,10 +408,41 @@ def _promote_temporary_library_asset(
     asset.size = len(data)
     asset.width = image.width
     asset.height = image.height
-    _replace_document_import_image(db, document, old_key, old_url, stored, storage)
+    resolved_import_asset = import_asset or (
+        db.query(DocumentImportAsset).filter(DocumentImportAsset.object_key == old_key).first()
+    )
+    _replace_document_import_image(
+        db,
+        document,
+        old_key,
+        old_url,
+        stored,
+        storage,
+        import_asset=resolved_import_asset,
+    )
+    if resolved_import_asset is not None and stored.object_key != old_key:
+        conflict = (
+            db.query(DocumentImportAsset.id)
+            .filter(
+                DocumentImportAsset.object_key == stored.object_key,
+                DocumentImportAsset.id != resolved_import_asset.id,
+            )
+            .first()
+        )
+        if conflict is None:
+            resolved_import_asset.object_key = stored.object_key
     # The caller commits the metadata update. The old direct-import object is
     # intentionally left for the import cleanup path/lifecycle to remove.
-    return True
+    return "promoted"
+
+
+def _promote_temporary_library_asset(
+    db: Session,
+    asset: ImageLibraryAsset,
+    document: Document | None,
+    storage: StorageConfig | None,
+) -> bool:
+    return _promote_temporary_library_asset_status(db, asset, document, storage) == "promoted"
 
 
 def backfill_generated_assets(db: Session) -> int:
@@ -305,26 +460,80 @@ def backfill_generated_assets(db: Session) -> int:
     return len(rows)
 
 
-def backfill_imported_assets(db: Session) -> int:
+def _is_backed_off(failed_retry_after: dict[str, float] | None, object_key: str, now: float) -> bool:
+    if failed_retry_after is None:
+        return False
+    retry_at = failed_retry_after.get(object_key)
+    if retry_at is None:
+        return False
+    if retry_at <= now:
+        failed_retry_after.pop(object_key, None)
+        return False
+    return True
+
+
+def _record_backoff(failed_retry_after: dict[str, float] | None, object_key: str, backoff_seconds: float) -> None:
+    if failed_retry_after is not None and backoff_seconds > 0:
+        failed_retry_after[object_key] = monotonic() + backoff_seconds
+
+
+def backfill_imported_assets(
+    db: Session,
+    *,
+    should_stop: Callable[[], bool] | None = None,
+    failed_retry_after: dict[str, float] | None = None,
+    failure_backoff_seconds: float = _DEFAULT_IMPORT_FAILURE_BACKOFF_SECONDS,
+) -> int:
     """Register images from completed PDF/Word imports made before gallery sync."""
     storage = db.query(StorageConfig).first()
     promoted = 0
-    temporary_assets = (
-        db.query(ImageLibraryAsset)
-        .filter(
-            ImageLibraryAsset.deleted_at.is_(None),
-            ImageLibraryAsset.object_key.startswith("local/direct-imports/")
-            | ImageLibraryAsset.object_key.startswith(_OSS_IMPORT_PREFIX),
+    temporary_asset_ids = [
+        asset_id
+        for (asset_id,) in (
+            db.query(ImageLibraryAsset.id)
+            .filter(
+                ImageLibraryAsset.deleted_at.is_(None),
+                ImageLibraryAsset.object_key.startswith("local/direct-imports/")
+                | ImageLibraryAsset.object_key.startswith(_OSS_IMPORT_PREFIX),
+            )
+            .order_by(ImageLibraryAsset.document_id.asc(), ImageLibraryAsset.id.asc())
+            .all()
         )
-        .all()
-    )
-    for asset in temporary_assets:
+    ]
+    for asset_id in temporary_asset_ids:
+        if should_stop is not None and should_stop():
+            return promoted
+        asset = db.get(ImageLibraryAsset, asset_id)
+        if asset is None or asset.deleted_at is not None or not _is_temporary_import_key(asset.object_key):
+            continue
+        old_key = asset.object_key
+        if _is_backed_off(failed_retry_after, old_key, monotonic()):
+            continue
         document = db.get(Document, asset.document_id) if asset.document_id else None
-        if _promote_temporary_library_asset(db, asset, document, storage):
-            promoted += 1
+        try:
+            outcome = _promote_temporary_library_asset_status(db, asset, document, storage)
+            if outcome == "promoted":
+                db.commit()
+                promoted += 1
+                if failed_retry_after is not None:
+                    failed_retry_after.pop(old_key, None)
+                storage = db.query(StorageConfig).first()
+            else:
+                if outcome == "failed":
+                    _record_backoff(failed_retry_after, old_key, failure_backoff_seconds)
+                if not db.new and not db.dirty and not db.deleted:
+                    db.rollback()
+                    storage = db.query(StorageConfig).first()
+        except Exception:
+            db.rollback()
+            _record_backoff(failed_retry_after, old_key, failure_backoff_seconds)
+            storage = db.query(StorageConfig).first()
 
-    rows = (
-        db.query(DocumentImportAsset, DocumentImport, Document)
+    if should_stop is not None and should_stop():
+        return promoted
+
+    pending_import_rows = (
+        db.query(DocumentImportAsset.id, DocumentImport.document_id, DocumentImportAsset.object_key)
         .join(DocumentImport, DocumentImport.id == DocumentImportAsset.import_id)
         .join(Document, Document.id == DocumentImport.document_id)
         .outerjoin(ImageLibraryAsset, ImageLibraryAsset.object_key == DocumentImportAsset.object_key)
@@ -333,38 +542,62 @@ def backfill_imported_assets(db: Session) -> int:
             DocumentImportAsset.id.is_not(None),
             ImageLibraryAsset.id.is_(None),
         )
+        .order_by(DocumentImport.document_id.asc(), DocumentImportAsset.id.asc())
         .all()
     )
-    # Promotions must be committed even when every import is already in the
-    # library; otherwise the next startup downloads and copies them again.
+    # Promotions are committed per item so an interrupted startup or single OSS
+    # failure never rolls back earlier durable copies.
     created = 0
-    for asset, _import_session, document in rows:
+    cached_doc_id: int | None = None
+    cached_doc_html = ""
+    cached_oss_keys: set[str] | None = None
+
+    for import_asset_id, doc_id, object_key in pending_import_rows:
+        if should_stop is not None and should_stop():
+            return created + promoted
+        if _is_backed_off(failed_retry_after, object_key, monotonic()):
+            continue
+        is_local = local_uploads.is_local_key(object_key)
+        if not is_local and storage is None:
+            continue
+
+        if cached_doc_id != doc_id:
+            cached_doc_id = doc_id
+            cached_doc_html = db.query(Document.current_html).filter(Document.id == doc_id).scalar() or ""
+            cached_oss_keys = None
+
         # A completed Word import may retain parser-only crop/source assets;
         # only promote images that survived into the article HTML.
-        if local_uploads.is_local_key(asset.object_key):
-            if f"/api/documents/import-assets/{asset.id}" not in (document.current_html or ""):
+        if is_local:
+            if f"/api/documents/import-assets/{import_asset_id}" not in cached_doc_html:
                 continue
-        elif storage is None:
-            continue
         else:
-            parser = _ImageSourceParser()
-            parser.feed(document.current_html or "")
-            parser.close()
-            if not any(oss_client.storage_object_key_for_url(storage, source) == asset.object_key for source in parser.sources):
+            assert storage is not None
+            if cached_oss_keys is None:
+                cached_oss_keys = _extract_oss_image_keys(cached_doc_html, storage)
+            if object_key not in cached_oss_keys:
                 continue
+
+        asset = db.get(DocumentImportAsset, import_asset_id)
+        document = db.get(Document, doc_id)
+        if asset is None or document is None:
+            continue
+
         width = height = 0
-        if local_uploads.is_local_key(asset.object_key):
+        if is_local:
             try:
                 image = local_uploads.validate_image(local_uploads.local_path(asset.object_key), asset.content_type)
                 width, height = image.width, image.height
             except (local_uploads.LocalUploadError, OSError):
+                _record_backoff(failed_retry_after, object_key, failure_backoff_seconds)
                 continue
             stored = StoredDocumentImage(
                 url=f"/api/documents/import-assets/{asset.id}",
                 object_key=asset.object_key,
                 storage_mode="local",
             )
-        elif storage is not None:
+        else:
+            assert storage is not None
             try:
                 stored = StoredDocumentImage(
                     url=oss_client.sign_read_url(storage, asset.object_key, oss_client.IMAGE_URL_EXPIRE_SECONDS),
@@ -372,25 +605,46 @@ def backfill_imported_assets(db: Session) -> int:
                     storage_mode="oss",
                 )
             except Exception:
+                _record_backoff(failed_retry_after, object_key, failure_backoff_seconds)
                 continue
-        else:
-            continue
-        library_asset = create_library_asset(
-            db,
-            owner_id=document.owner_id,
-            document_id=document.id,
-            name=asset.filename or "图片",
-            source=ImageLibrarySource.UPLOAD,
-            stored=stored,
-            content_type=asset.content_type,
-            size=asset.size,
-            width=width,
-            height=height,
-        )
-        # Finish newly registered imports in this pass as well. Failed copies
-        # keep their temporary key and remain eligible for the next startup.
-        _promote_temporary_library_asset(db, library_asset, document, storage)
-        created += 1
-    if created or promoted:
-        db.commit()
+
+        try:
+            library_asset = create_library_asset(
+                db,
+                owner_id=document.owner_id,
+                document_id=document.id,
+                name=asset.filename or "图片",
+                source=ImageLibrarySource.UPLOAD,
+                stored=stored,
+                content_type=asset.content_type,
+                size=asset.size,
+                width=width,
+                height=height,
+            )
+            # Finish newly registered imports in this pass as well. Failed copies
+            # keep their temporary key and remain eligible for the next cycle.
+            outcome = _promote_temporary_library_asset_status(
+                db,
+                library_asset,
+                document,
+                storage,
+                import_asset=asset,
+            )
+            if outcome == "promoted":
+                cached_doc_html = document.current_html or ""
+                if cached_oss_keys is not None:
+                    cached_oss_keys.discard(object_key)
+                if failed_retry_after is not None:
+                    failed_retry_after.pop(object_key, None)
+            elif outcome == "failed":
+                _record_backoff(failed_retry_after, object_key, failure_backoff_seconds)
+            db.commit()
+            created += 1
+            storage = db.query(StorageConfig).first()
+        except Exception:
+            db.rollback()
+            _record_backoff(failed_retry_after, object_key, failure_backoff_seconds)
+            storage = db.query(StorageConfig).first()
+            cached_doc_id = None
+            cached_oss_keys = None
     return created + promoted

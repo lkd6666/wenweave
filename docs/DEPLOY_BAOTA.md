@@ -100,7 +100,7 @@ chown -R www:www /www/wwwroot/yibanpaiban
 在宝塔“Python 项目”中新增项目，项目路径选择 `backend`，运行用户选择 `www`，启动命令填写：
 
 ```bash
-/www/wwwroot/yibanpaiban/backend/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8001 --workers 1 --no-proxy-headers --log-config /www/wwwroot/yibanpaiban/backend/uvicorn-log.json
+/www/wwwroot/yibanpaiban/backend/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8001 --workers 1 --no-proxy-headers --timeout-graceful-shutdown 5 --log-config /www/wwwroot/yibanpaiban/backend/uvicorn-log.json
 ```
 
 生产环境只启动一个 Uvicorn worker。Agent 的数据库准入并发保持由
@@ -109,7 +109,7 @@ chown -R www:www /www/wwwroot/yibanpaiban
 `/www/wwwroot/ybpb.dycz.cn` 和端口 `8010`，请将上面的目录和端口替换为实际值，完整命令为：
 
 ```bash
-/www/wwwroot/ybpb.dycz.cn/backend/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8010 --workers 1 --no-proxy-headers --log-config /www/wwwroot/ybpb.dycz.cn/backend/uvicorn-log.json
+/www/wwwroot/ybpb.dycz.cn/backend/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8010 --workers 1 --no-proxy-headers --timeout-graceful-shutdown 5 --log-config /www/wwwroot/ybpb.dycz.cn/backend/uvicorn-log.json
 ```
 
 保存启动命令后，只能通过宝塔 Python 项目服务停止并启动应用，不要在 SSH 中额外使用
@@ -117,7 +117,7 @@ chown -R www:www /www/wwwroot/yibanpaiban
 PID，先在面板停止对应项目，确认业务无请求后再由运维执行 `kill -TERM <旧 PID>`，随后只从
 宝塔启动一次。不要使用 `kill -9` 测试或清理 worker。
 
-`uvicorn==0.37.0` 支持 `--timeout-worker-healthcheck`。当前单 worker 不需要该参数；未来若
+`--timeout-graceful-shutdown 5` 用于限制重启/停服时等待全局 SSE 长连接断开的最长时间（不加时 Uvicorn 默认无限等待，直到进程管理器超时强杀）。`uvicorn==0.37.0` 支持 `--timeout-worker-healthcheck`。当前单 worker 不需要该参数；未来若
 服务器内存已升级到至少 4 GiB 并恢复多 worker，启动命令必须显式增加
 `--timeout-worker-healthcheck 30`。
 

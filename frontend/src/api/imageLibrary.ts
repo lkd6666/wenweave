@@ -2,16 +2,54 @@ import { api } from './client'
 import type { UploadOptions } from './client'
 import type { ChatImageAttachment, ImageLibraryAsset, ImageLibraryListResult, ImageLibraryMode, ImageLibrarySource } from '../types'
 
+export type ImageLibrarySelectionMode = 'ids' | 'all' | 'none' | 'delta'
+export type ImageLibrarySettingsScope = 'all' | 'shared' | 'unshared'
+
 export interface ImageLibrarySettings {
   mode: ImageLibraryMode
   updated_at: string | null
+  total_assets?: number | null
+  shared_count?: number | null
+}
+
+export interface ImageLibrarySettingsAssetPage {
+  items: ImageLibraryAsset[]
+  total: number
+  page: number
+  page_size: number
+  total_assets: number
+  shared_count: number
+}
+
+export interface ImageLibrarySettingsUpdatePayload {
+  mode: ImageLibraryMode
+  selection_mode?: ImageLibrarySelectionMode
+  shared_asset_ids?: string[]
+  add_asset_ids?: string[]
+  remove_asset_ids?: string[]
 }
 
 export const imageLibraryApi = {
   settings: () => api.get<ImageLibrarySettings>('/image-library/settings'),
   settingsAssets: () => api.get<ImageLibraryAsset[]>('/image-library/settings/assets'),
-  updateSettings: (mode: ImageLibraryMode, sharedAssetIds: string[]) =>
-    api.put<ImageLibrarySettings>('/image-library/settings', { mode, shared_asset_ids: sharedAssetIds }),
+  settingsAssetsPage: (params: { q?: string; scope?: ImageLibrarySettingsScope; page?: number; page_size?: number } = {}) => {
+    const query = new URLSearchParams()
+    if (params.q) query.set('q', params.q)
+    if (params.scope) query.set('scope', params.scope)
+    if (params.page) query.set('page', String(params.page))
+    if (params.page_size) query.set('page_size', String(params.page_size))
+    const suffix = query.toString()
+    return api.get<ImageLibrarySettingsAssetPage>(`/image-library/settings/assets/page${suffix ? `?${suffix}` : ''}`)
+  },
+  updateSettings: (
+    modeOrPayload: ImageLibraryMode | ImageLibrarySettingsUpdatePayload,
+    sharedAssetIds?: string[],
+  ) => {
+    const body: ImageLibrarySettingsUpdatePayload = typeof modeOrPayload === 'string'
+      ? { mode: modeOrPayload, selection_mode: 'ids', shared_asset_ids: sharedAssetIds ?? [] }
+      : modeOrPayload
+    return api.put<ImageLibrarySettings>('/image-library/settings', body)
+  },
   list: (params: { q?: string; source?: 'all' | ImageLibrarySource; page?: number; page_size?: number } = {}) => {
     const query = new URLSearchParams()
     if (params.q) query.set('q', params.q)

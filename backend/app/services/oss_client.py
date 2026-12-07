@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import uuid
+from collections import OrderedDict
 from importlib import import_module
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
-from typing import Any, Optional, Tuple
+from threading import Lock
+from typing import Any, Callable, Optional, Tuple
 from urllib.parse import unquote, urlparse
 
 import httpx
@@ -147,51 +149,115 @@ def _provider_error(config: StorageConfig, action: str, exc: Exception) -> Objec
     return ObjectStorageError(f"{provider_label(config)}{action}失败，请检查 Endpoint、区域、Bucket 与访问密钥")
 
 
-def _build_alibaba_bucket(config: StorageConfig) -> Any:
-    import oss2
+_CLIENT_CACHE_MAX_ITEMS = 8
+_storage_client_cache: OrderedDict[tuple[str, ...], Any] = OrderedDict()
+_storage_client_cache_lock = Lock()
 
-    return oss2.Bucket(oss2.Auth(config.access_key_id, _secret(config)), _normalize_endpoint(config.endpoint), config.bucket)
+
+def clear_storage_client_cache() -> None:
+    """Drop cached provider SDK clients (e.g. after storage config changes)."""
+    with _storage_client_cache_lock:
+        _storage_client_cache.clear()
+
+
+def _storage_client_cache_key(provider: str, config: StorageConfig) -> tuple[str, ...]:
+    return (
+        provider,
+        (getattr(config, "endpoint", "") or "").strip(),
+        (getattr(config, "upload_endpoint", "") or "").strip(),
+        (getattr(config, "bucket", "") or "").strip(),
+        (getattr(config, "region_or_zone", "") or "").strip(),
+        (getattr(config, "access_key_id", "") or "").strip(),
+        getattr(config, "access_key_secret_encrypted", "") or "",
+        (getattr(config, "custom_domain", "") or "").strip(),
+    )
+
+
+def _cached_storage_client(provider: str, config: StorageConfig, factory: Callable[[], Any]) -> Any:
+    _validate_config(config)
+    cache_key = _storage_client_cache_key(provider, config)
+    with _storage_client_cache_lock:
+        cached = _storage_client_cache.get(cache_key)
+        if cached is not None:
+            _storage_client_cache.move_to_end(cache_key)
+            return cached
+    client = factory()
+    with _storage_client_cache_lock:
+        existing = _storage_client_cache.get(cache_key)
+        if existing is not None:
+            _storage_client_cache.move_to_end(cache_key)
+            return existing
+        _storage_client_cache[cache_key] = client
+        _storage_client_cache.move_to_end(cache_key)
+        while len(_storage_client_cache) > _CLIENT_CACHE_MAX_ITEMS:
+            _storage_client_cache.popitem(last=False)
+    return client
+
+
+def _build_alibaba_bucket(config: StorageConfig) -> Any:
+    def _create() -> Any:
+        import oss2
+
+        return oss2.Bucket(
+            oss2.Auth(config.access_key_id, _secret(config)),
+            _normalize_endpoint(config.endpoint),
+            config.bucket,
+        )
+
+    return _cached_storage_client(ALIYUN_OSS, config, _create)
 
 
 def _build_cos_client(config: StorageConfig) -> Any:
-    from qcloud_cos import CosConfig, CosS3Client
+    def _create() -> Any:
+        from qcloud_cos import CosConfig, CosS3Client
 
-    return CosS3Client(
-        CosConfig(
-            Region=config.region_or_zone.strip(),
-            SecretId=config.access_key_id,
-            SecretKey=_secret(config),
-            Scheme=urlparse(_normalize_endpoint(config.endpoint)).scheme,
-            Endpoint=_endpoint_host(config.endpoint),
+        return CosS3Client(
+            CosConfig(
+                Region=config.region_or_zone.strip(),
+                SecretId=config.access_key_id,
+                SecretKey=_secret(config),
+                Scheme=urlparse(_normalize_endpoint(config.endpoint)).scheme,
+                Endpoint=_endpoint_host(config.endpoint),
+            )
         )
-    )
+
+    return _cached_storage_client(TENCENT_COS, config, _create)
 
 
 def _build_obs_client(config: StorageConfig) -> Any:
-    from obs import ObsClient
+    def _create() -> Any:
+        from obs import ObsClient
 
-    return ObsClient(
-        access_key_id=config.access_key_id,
-        secret_access_key=_secret(config),
-        server=_endpoint_host(config.endpoint),
-    )
+        return ObsClient(
+            access_key_id=config.access_key_id,
+            secret_access_key=_secret(config),
+            server=_endpoint_host(config.endpoint),
+        )
+
+    return _cached_storage_client(HUAWEI_OBS, config, _create)
 
 
 def _build_tos_client(config: StorageConfig) -> Any:
-    import tos
+    def _create() -> Any:
+        import tos
 
-    return tos.TosClientV2(
-        ak=config.access_key_id,
-        sk=_secret(config),
-        endpoint=_normalize_endpoint(config.endpoint),
-        region=config.region_or_zone.strip(),
-    )
+        return tos.TosClientV2(
+            ak=config.access_key_id,
+            sk=_secret(config),
+            endpoint=_normalize_endpoint(config.endpoint),
+            region=config.region_or_zone.strip(),
+        )
+
+    return _cached_storage_client(VOLCENGINE_TOS, config, _create)
 
 
 def _build_qiniu_auth(config: StorageConfig) -> Any:
-    import qiniu
+    def _create() -> Any:
+        import qiniu
 
-    return qiniu.Auth(config.access_key_id, _secret(config))
+        return qiniu.Auth(config.access_key_id, _secret(config))
+
+    return _cached_storage_client(QINIU_KODO, config, _create)
 
 
 def _qiniu_manager(config: StorageConfig) -> Any:

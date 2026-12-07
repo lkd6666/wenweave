@@ -7,15 +7,18 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException, UploadFile
-from sqlalchemy import create_engine
+from sqlalchemy import Column, Integer, MetaData, Table, create_engine, event, text
 from sqlalchemy.orm import sessionmaker
 
 import app.models  # noqa: F401
+from app import bootstrap
 from app.api.routes.image_library import (
     bulk_delete_image_library_assets,
     delete_image_library_asset,
+    get_image_library_settings,
     import_searched_image,
     list_image_library_assets,
+    list_settings_assets_page,
     set_image_library_asset_as_cover,
     update_image_library_asset,
     update_image_library_settings,
@@ -50,7 +53,8 @@ from app.schemas.image_library import (
 )
 from app.services.document_images import StoredDocumentImage
 from app.services.image_generation import generation_payload
-from app.services.image_library import asset_payload, backfill_generated_assets, backfill_imported_assets
+from app.services import oss_client
+from app.services.image_library import asset_payload, asset_payloads, backfill_generated_assets, backfill_imported_assets
 
 
 class ImageLibraryTests(unittest.TestCase):
@@ -532,6 +536,316 @@ class ImageLibraryTests(unittest.TestCase):
         delete_image_library_asset(library.id, self.owner, self.db)
         self.assertIsNotNone(self.db.get(GeneratedImageAsset, generated.id))
         self.assertEqual(self.db.get(GeneratedImageAsset, generated.id).object_key, generated.object_key)
+
+
+    def test_import_promotion_preserves_document_updated_at_and_syncs_import_asset_key(self) -> None:
+        png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        asset = self._temporary_import_asset("keep-ts", with_import=True)
+        asset_id, document_id, old_url = asset.id, asset.document_id, asset.url
+        historical = datetime(2025, 1, 2, 3, 4, 5)
+        self.db.execute(
+            text(
+                "UPDATE documents SET updated_at = :ts, wechat_cover_url = :cover WHERE id = :doc_id"
+            ),
+            {"ts": historical, "cover": old_url, "doc_id": document_id},
+        )
+        self.db.commit()
+        self.db.close()
+
+        stored = StoredDocumentImage(
+            url="https://storage.example/images/keep-ts.png",
+            object_key="images/keep-ts.png",
+            storage_mode="oss",
+        )
+        with (
+            patch("app.services.image_library.oss_client.get_object_bytes", return_value=png),
+            patch("app.services.image_library.store_tracked_document_image", return_value=stored),
+        ):
+            with self.Session(autoflush=False) as migration_db:
+                self.assertEqual(backfill_imported_assets(migration_db), 1)
+            with self.Session(autoflush=False) as verification_db:
+                doc = verification_db.get(Document, document_id)
+                self.assertEqual(doc.updated_at.replace(tzinfo=None), historical)
+                self.assertEqual(doc.wechat_cover_url, stored.url)
+                self.assertIn(stored.url, doc.current_html)
+                import_asset = verification_db.query(DocumentImportAsset).one()
+                self.assertEqual(import_asset.object_key, stored.object_key)
+                self.assertEqual(verification_db.get(ImageLibraryAsset, asset_id).object_key, stored.object_key)
+                self.assertEqual(backfill_imported_assets(verification_db), 0)
+
+    def test_import_promotion_skips_document_update_when_html_unchanged(self) -> None:
+        png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        asset = self._temporary_import_asset("unchanged", with_import=False)
+        document_id = asset.document_id
+        historical = datetime(2025, 2, 3, 4, 5, 6)
+        self.db.execute(
+            text("UPDATE documents SET current_html = '<p>no image</p>', updated_at = :ts WHERE id = :doc_id"),
+            {"ts": historical, "doc_id": document_id},
+        )
+        self.db.commit()
+        self.db.close()
+
+        statements: list[str] = []
+
+        def record_sql(_conn, _cursor, statement, _parameters, _context, _executemany):
+            statements.append(statement)
+
+        stored = StoredDocumentImage(
+            url="https://storage.example/images/unchanged.png",
+            object_key="images/unchanged.png",
+            storage_mode="oss",
+        )
+        event.listen(self.engine, "before_cursor_execute", record_sql)
+        try:
+            with (
+                patch("app.services.image_library.oss_client.get_object_bytes", return_value=png),
+                patch("app.services.image_library.store_tracked_document_image", return_value=stored),
+                self.Session(autoflush=False) as migration_db,
+            ):
+                self.assertEqual(backfill_imported_assets(migration_db), 1)
+        finally:
+            event.remove(self.engine, "before_cursor_execute", record_sql)
+
+        self.assertFalse(any(stmt.lstrip().upper().startswith("UPDATE DOCUMENTS") for stmt in statements))
+        with self.Session() as verification_db:
+            doc = verification_db.get(Document, document_id)
+            self.assertEqual(doc.updated_at.replace(tzinfo=None), historical)
+
+    def test_import_promotion_honors_should_stop_and_failure_backoff(self) -> None:
+        png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        first = self._temporary_import_asset("first-stop", with_import=False)
+        second = ImageLibraryAsset(
+            id="second-stop-asset",
+            owner_id=self.owner.id,
+            document_id=self.owner_document.id,
+            name="second.png",
+            source=ImageLibrarySource.UPLOAD,
+            object_key="yibanpaiban/direct-imports/second/assets/second.png",
+            storage_mode="oss",
+            url="https://storage.example/yibanpaiban/direct-imports/second/assets/second.png",
+            content_type="image/png",
+            size=24,
+            width=0,
+            height=0,
+            is_shared=False,
+        )
+        self.db.add(second)
+        self.db.commit()
+        first_id, second_id, second_key = first.id, second.id, second.object_key
+        self.db.close()
+
+        calls = 0
+
+        def should_stop() -> bool:
+            nonlocal calls
+            calls += 1
+            return calls > 1
+
+        stored_first = StoredDocumentImage("https://storage.example/images/first.png", "images/first.png", "oss")
+        with (
+            patch("app.services.image_library.oss_client.get_object_bytes", return_value=png),
+            patch("app.services.image_library.store_tracked_document_image", return_value=stored_first),
+            self.Session() as migration_db,
+        ):
+            self.assertEqual(backfill_imported_assets(migration_db, should_stop=should_stop), 1)
+
+        with self.Session() as verification_db:
+            promoted_keys = {
+                verification_db.get(ImageLibraryAsset, first_id).object_key,
+                verification_db.get(ImageLibraryAsset, second_id).object_key,
+            }
+            self.assertIn(stored_first.object_key, promoted_keys)
+            remaining_key = next(key for key in promoted_keys if key != stored_first.object_key)
+            self.assertTrue(remaining_key.startswith("yibanpaiban/direct-imports/"))
+
+        retry_after: dict[str, float] = {}
+        with (
+            patch("app.services.image_library.oss_client.get_object_bytes", side_effect=OSError("boom")) as download,
+            self.Session() as migration_db,
+        ):
+            self.assertEqual(
+                backfill_imported_assets(migration_db, failed_retry_after=retry_after, failure_backoff_seconds=300),
+                0,
+            )
+            self.assertEqual(
+                backfill_imported_assets(migration_db, failed_retry_after=retry_after, failure_backoff_seconds=300),
+                0,
+            )
+            download.assert_called_once()
+        self.assertIn(remaining_key, retry_after)
+        self.assertTrue(second_key.startswith("yibanpaiban/direct-imports/"))
+
+    def test_asset_payloads_avoids_n_plus_one_storage_and_user_queries(self) -> None:
+        self.db.add(
+            StorageConfig(
+                provider="aliyun_oss",
+                endpoint="https://oss.example.test",
+                bucket="bucket",
+                access_key_id="ak",
+                access_key_secret_encrypted="enc",
+            )
+        )
+        assets = []
+        for idx in range(10):
+            owner = self.owner if idx % 2 == 0 else self.other
+            asset = ImageLibraryAsset(
+                id=f"batch-oss-{idx}",
+                owner_id=owner.id,
+                document_id=self.owner_document.id,
+                name=f"batch-{idx}.png",
+                source=ImageLibrarySource.UPLOAD,
+                object_key=f"yibanpaiban/20261207/batch-{idx}.png",
+                storage_mode="oss",
+                url=f"https://storage.example/batch-{idx}.png",
+                content_type="image/png",
+                size=10,
+                width=1,
+                height=1,
+                is_shared=False,
+            )
+            self.db.add(asset)
+            assets.append(asset)
+        self.db.commit()
+
+        statements: list[str] = []
+
+        def record_sql(_conn, _cursor, statement, _parameters, _context, _executemany):
+            statements.append(statement.lower())
+
+        event.listen(self.engine, "before_cursor_execute", record_sql)
+        try:
+            with patch(
+                "app.services.image_library.oss_client.sign_read_url",
+                side_effect=lambda _cfg, key, _exp: f"https://signed.example/{key}",
+            ):
+                result = asset_payloads(self.db, assets, self.admin, ImageLibraryMode.SHARED)
+        finally:
+            event.remove(self.engine, "before_cursor_execute", record_sql)
+
+        self.assertEqual(len(result), 10)
+        storage_queries = [stmt for stmt in statements if "from storage_configs" in stmt]
+        user_queries = [stmt for stmt in statements if "from users" in stmt]
+        self.assertEqual(len(storage_queries), 1)
+        self.assertEqual(len(user_queries), 1)
+
+    def test_settings_assets_page_and_selection_modes(self) -> None:
+        self.owner.display_name = "张三"
+        self.other.display_name = "李四"
+        a1 = self._asset(self.owner, "春日海报")
+        a2 = self._asset(self.owner, "夏夜插画")
+        a3 = self._asset(self.other, "秋风封面")
+        self.db.commit()
+
+        admin_settings = get_image_library_settings(self.admin, self.db)
+        self.assertEqual(admin_settings["total_assets"], 3)
+        self.assertEqual(admin_settings["shared_count"], 0)
+        user_settings = get_image_library_settings(self.owner, self.db)
+        self.assertNotIn("total_assets", user_settings)
+
+        # selection_mode = all with remove_asset_ids
+        updated = update_image_library_settings(
+            ImageLibrarySettingsUpdate(mode="shared", selection_mode="all", remove_asset_ids=[a2.id]),
+            self.admin,
+            self.db,
+        )
+        self.assertEqual(updated["shared_count"], 2)
+        shared_page = list_settings_assets_page(q="", scope="shared", page=1, page_size=1, current_user=self.admin, db=self.db)
+        self.assertEqual(shared_page["total"], 2)
+        self.assertEqual(len(shared_page["items"]), 1)
+        self.assertEqual(shared_page["total_assets"], 3)
+        self.assertEqual(shared_page["shared_count"], 2)
+
+        # search matches owner display_name and asset name
+        owner_page = list_settings_assets_page(q="李四", scope="all", page=1, page_size=36, current_user=self.admin, db=self.db)
+        self.assertEqual([item["id"] for item in owner_page["items"]], [a3.id])
+        unshared_page = list_settings_assets_page(q="夏夜", scope="unshared", page=1, page_size=36, current_user=self.admin, db=self.db)
+        self.assertEqual([item["id"] for item in unshared_page["items"]], [a2.id])
+
+        # selection_mode = delta
+        updated = update_image_library_settings(
+            ImageLibrarySettingsUpdate(
+                mode="shared",
+                selection_mode="delta",
+                add_asset_ids=[a2.id],
+                remove_asset_ids=[a1.id],
+            ),
+            self.admin,
+            self.db,
+        )
+        self.assertEqual(updated["shared_count"], 2)
+        self.db.refresh(a1)
+        self.db.refresh(a2)
+        self.db.refresh(a3)
+        self.assertFalse(a1.is_shared)
+        self.assertTrue(a2.is_shared)
+        self.assertTrue(a3.is_shared)
+
+        with self.assertRaises(HTTPException) as overlap_ctx:
+            update_image_library_settings(
+                ImageLibrarySettingsUpdate(
+                    mode="shared",
+                    selection_mode="delta",
+                    add_asset_ids=[a1.id],
+                    remove_asset_ids=[a1.id],
+                ),
+                self.admin,
+                self.db,
+            )
+        self.assertEqual(overlap_ctx.exception.status_code, 422)
+
+        # selection_mode = none with add_asset_ids
+        updated = update_image_library_settings(
+            ImageLibrarySettingsUpdate(mode="shared", selection_mode="none", add_asset_ids=[a1.id]),
+            self.admin,
+            self.db,
+        )
+        self.assertEqual(updated["shared_count"], 1)
+
+    def test_oss_client_cache_reuses_client_until_config_changes_or_cleared(self) -> None:
+        oss_client.clear_storage_client_cache()
+        cfg1 = StorageConfig(
+            provider="aliyun_oss",
+            endpoint="https://oss-cn-hangzhou.aliyuncs.com",
+            bucket="bucket-a",
+            access_key_id="ak-1",
+            access_key_secret_encrypted="enc-1",
+        )
+        cfg2 = StorageConfig(
+            provider="aliyun_oss",
+            endpoint="https://oss-cn-hangzhou.aliyuncs.com",
+            bucket="bucket-b",
+            access_key_id="ak-1",
+            access_key_secret_encrypted="enc-1",
+        )
+        created: list[object] = []
+
+        def factory() -> object:
+            obj = object()
+            created.append(obj)
+            return obj
+
+        first = oss_client._cached_storage_client("aliyun_oss", cfg1, factory)
+        second = oss_client._cached_storage_client("aliyun_oss", cfg1, factory)
+        third = oss_client._cached_storage_client("aliyun_oss", cfg2, factory)
+        self.assertIs(first, second)
+        self.assertIsNot(first, third)
+        self.assertEqual(len(created), 2)
+
+        oss_client.clear_storage_client_cache()
+        fourth = oss_client._cached_storage_client("aliyun_oss", cfg1, factory)
+        self.assertIsNot(first, fourth)
+        self.assertEqual(len(created), 3)
+        oss_client.clear_storage_client_cache()
+
+    def test_schema_up_to_date_fast_path_and_invalidation(self) -> None:
+        self.assertFalse(bootstrap.is_schema_up_to_date(bind=self.engine))
+        with patch.object(bootstrap, "engine", self.engine):
+            bootstrap.migrate_schema()
+        self.assertTrue(bootstrap.is_schema_up_to_date(bind=self.engine))
+
+        altered = MetaData()
+        Table("synthetic_extra_table", altered, Column("id", Integer, primary_key=True))
+        self.assertFalse(bootstrap.is_schema_up_to_date(bind=self.engine, metadata=altered))
 
 
 if __name__ == "__main__":

@@ -26,6 +26,7 @@ from app.api.router import api_router
 from app.bootstrap import (
     SCHEMA_REVISION,
     backfill_official_deepseek_thinking_models,
+    is_schema_up_to_date,
     migrate_schema,
     migrate_anthropic_thinking_models,
     migrate_gemini_native_providers,
@@ -202,7 +203,7 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _run_cleanup_cycle(app: FastAPI) -> None:
+def _run_cleanup_cycle(app: FastAPI, *, should_stop=None) -> None:
     """Run independent cleanup jobs without letting one poison later cycles."""
     failures: list[str] = []
     cleaners = (
@@ -216,6 +217,8 @@ def _run_cleanup_cycle(app: FastAPI) -> None:
         ("generated_image_assets", cleanup_unused_assets),
     )
     for name, cleaner in cleaners:
+        if should_stop is not None and should_stop():
+            return
         db = SessionLocal()
         try:
             cleaner(db)
@@ -225,6 +228,8 @@ def _run_cleanup_cycle(app: FastAPI) -> None:
             logger.exception("cleanup_failed cleaner=%s", name)
         finally:
             db.close()
+    if should_stop is not None and should_stop():
+        return
     try:
         layout_reference_cache.purge()
     except Exception:  # noqa: BLE001
@@ -238,6 +243,42 @@ def _run_cleanup_cycle(app: FastAPI) -> None:
     else:
         app.state.cleanup_last_error = ""
         app.state.cleanup_last_success_at = completed_at
+
+
+def _run_image_library_backfill(
+    *,
+    include_generated: bool,
+    should_stop=None,
+    failed_retry_after: dict[str, float] | None = None,
+) -> None:
+    """Promote temporary direct-import images asynchronously after startup."""
+    from app.services.image_library import backfill_generated_assets, backfill_imported_assets
+
+    started = perf_counter()
+    db = SessionLocal()
+    try:
+        generated_count = 0
+        if include_generated and not (should_stop is not None and should_stop()):
+            generated_count = backfill_generated_assets(db)
+        if should_stop is not None and should_stop():
+            return
+        imported_count = backfill_imported_assets(
+            db,
+            should_stop=should_stop,
+            failed_retry_after=failed_retry_after,
+        )
+        if generated_count or imported_count:
+            logger.warning(
+                "background_image_library_backfill_complete generated=%s imported=%s elapsed_seconds=%.3f",
+                generated_count,
+                imported_count,
+                perf_counter() - started,
+            )
+    except Exception:  # noqa: BLE001 - background maintenance retries on next cycle.
+        db.rollback()
+        logger.exception("background_image_library_backfill_failed")
+    finally:
+        db.close()
 
 
 def _recover_expired_agent_runs() -> int:
@@ -272,6 +313,11 @@ def _schema_tables_before_image_model_access():
     return [table for table in Base.metadata.sorted_tables if table.name not in access_table_names]
 
 
+def _image_model_access_tables():
+    access_table_names = {"image_model_user_access", "image_model_group_access"}
+    return [table for table in Base.metadata.sorted_tables if table.name in access_table_names]
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     startup_started = stage_started = perf_counter()
@@ -283,8 +329,6 @@ async def lifespan(app: FastAPI):
         stage_started = now
 
     _install_asyncio_exception_reporting()
-    await asyncio.to_thread(preload_tokenizer)
-    record_startup_stage("tokenizer")
     memory = read_process_memory()
     logger.warning(
         "agent_worker_started pid=%s worker_id=%s rss_kib=%s swap_kib=%s",
@@ -299,6 +343,7 @@ async def lifespan(app: FastAPI):
         worker_id=WORKER_ID,
         level=logging.WARNING,
     )
+    app.state.started_at = _utcnow()
     app.state.cleanup_last_attempt_at = None
     app.state.cleanup_last_success_at = None
     app.state.cleanup_last_error = ""
@@ -307,16 +352,21 @@ async def lifespan(app: FastAPI):
     # Other workers wait on the advisory/file lock before accepting requests.
     with schema_migration_lock():
         record_startup_stage("migration_lock")
-        if engine.url.drivername.startswith("mysql"):
-            # Legacy image-model IDs can differ from the current BIGINT UNSIGNED
-            # contract. Create every parent first, then create the two access
-            # tables with the actual parent ID types before static DDL sees them.
-            Base.metadata.create_all(bind=engine, tables=_schema_tables_before_image_model_access())
-            prepare_mysql_image_model_access_tables()
-        Base.metadata.create_all(bind=engine)
-        record_startup_stage("create_tables")
-        migrate_schema()
-        record_startup_stage("migrate_schema")
+        if not settings.FORCE_SCHEMA_MIGRATION and is_schema_up_to_date():
+            record_startup_stage("schema_skipped_current")
+        else:
+            if engine.url.drivername.startswith("mysql"):
+                # Legacy image-model IDs can differ from the current BIGINT UNSIGNED
+                # contract. Create every parent first, then create the two access
+                # tables with the actual parent ID types before static DDL sees them.
+                Base.metadata.create_all(bind=engine, tables=_schema_tables_before_image_model_access())
+                prepare_mysql_image_model_access_tables()
+                Base.metadata.create_all(bind=engine, tables=_image_model_access_tables())
+            else:
+                Base.metadata.create_all(bind=engine)
+            record_startup_stage("create_tables")
+            migrate_schema()
+            record_startup_stage("migrate_schema")
         db = SessionLocal()
         try:
             recover_interrupted_agent_runs(db)
@@ -326,14 +376,6 @@ async def lifespan(app: FastAPI):
             migrate_anthropic_thinking_models(db)
             migrate_gemini_native_providers(db)
             record_startup_stage("migrate_models")
-            from app.services.image_library import backfill_generated_assets, backfill_imported_assets
-
-            backfill_generated_assets(db)
-            record_startup_stage("backfill_generated_assets")
-            imported_assets = backfill_imported_assets(db)
-            record_startup_stage("backfill_imported_assets")
-            if imported_assets:
-                logger.warning("startup_imported_assets_migrated count=%s", imported_assets)
             seed_default_admin(db)
         finally:
             db.close()
@@ -345,33 +387,65 @@ async def lifespan(app: FastAPI):
     await restore_waiting_user_question_timeouts()
     for generation_id in pending_image_generation_ids:
         start_generation(generation_id)
+    record_startup_stage("restore_timers")
     interval = max(60, int(settings.CHAT_TOOL_OUTPUT_CLEANUP_INTERVAL_SECONDS))
+    shutdown_event = threading.Event()
+    import_backfill_retry_after: dict[str, float] = {}
+
+    async def tokenizer_warmup() -> None:
+        if shutdown_event.is_set():
+            return
+        try:
+            await asyncio.to_thread(preload_tokenizer)
+        except Exception:  # noqa: BLE001 - tokenizer falls back lazily on demand.
+            logger.exception("background_tokenizer_preload_failed")
 
     async def cleanup_loop() -> None:
-        while True:
+        await asyncio.to_thread(_run_cleanup_cycle, app, should_stop=shutdown_event.is_set)
+        while not shutdown_event.is_set():
             await asyncio.sleep(interval)
-            await asyncio.to_thread(_run_cleanup_cycle, app)
+            if shutdown_event.is_set():
+                break
+            await asyncio.to_thread(_run_cleanup_cycle, app, should_stop=shutdown_event.is_set)
+
+    async def backfill_loop() -> None:
+        include_generated = True
+        while not shutdown_event.is_set():
+            await asyncio.to_thread(
+                _run_image_library_backfill,
+                include_generated=include_generated,
+                should_stop=shutdown_event.is_set,
+                failed_retry_after=import_backfill_retry_after,
+            )
+            include_generated = False
+            if shutdown_event.is_set():
+                break
+            await asyncio.sleep(interval)
 
     recovery_interval = max(1, int(settings.CHAT_AGENT_LEASE_RECOVERY_INTERVAL_SECONDS))
 
     async def lease_recovery_loop() -> None:
-        while True:
+        while not shutdown_event.is_set():
             await asyncio.sleep(recovery_interval)
+            if shutdown_event.is_set():
+                break
             await asyncio.to_thread(_recover_expired_agent_runs)
 
-    await asyncio.to_thread(_run_cleanup_cycle, app)
-    record_startup_stage("restore_timers_and_cleanup")
     logger.warning("startup_complete elapsed_seconds=%.3f", perf_counter() - startup_started)
+    tokenizer_task = asyncio.create_task(tokenizer_warmup())
     cleanup_task = asyncio.create_task(cleanup_loop())
+    backfill_task = asyncio.create_task(backfill_loop())
     recovery_task = asyncio.create_task(lease_recovery_loop())
+    background_tasks = (tokenizer_task, cleanup_task, backfill_task, recovery_task)
     try:
         yield
     finally:
-        for task in (cleanup_task, recovery_task):
+        shutdown_event.set()
+        for task in background_tasks:
             task.cancel()
-        for task in (cleanup_task, recovery_task):
-            with suppress(asyncio.CancelledError):
-                await task
+        for task in background_tasks:
+            with suppress(asyncio.CancelledError, asyncio.TimeoutError):
+                await asyncio.wait_for(asyncio.shield(task), timeout=2.0)
         # Release in-memory compliance caches and wake any waiting SSE delegation
         # calls before Uvicorn tears down the worker.
         await asyncio.to_thread(close_official_compliance_engine)
@@ -575,8 +649,19 @@ async def _readiness_response() -> JSONResponse:
         database_ok = False
         database_error = type(exc).__name__
     last_success = getattr(app.state, "cleanup_last_success_at", None)
+    last_attempt = getattr(app.state, "cleanup_last_attempt_at", None)
+    last_error = getattr(app.state, "cleanup_last_error", "")
+    started_at = getattr(app.state, "started_at", None)
     interval = max(60, int(settings.CHAT_TOOL_OUTPUT_CLEANUP_INTERVAL_SECONDS))
-    cleanup_stale = last_success is None or (_utcnow() - last_success).total_seconds() > max(300, interval * 3)
+    stale_after = max(300, interval * 3)
+    if last_success is not None:
+        cleanup_stale = (_utcnow() - last_success).total_seconds() > stale_after
+    elif last_attempt is None and not last_error and started_at is not None:
+        # Initial cleanup runs asynchronously right after startup; stay ready
+        # during the brief warmup window unless the first run fails or stalls.
+        cleanup_stale = (_utcnow() - started_at).total_seconds() > min(60.0, float(stale_after))
+    else:
+        cleanup_stale = True
     ready = database_ok and not cleanup_stale
     payload = {
         "status": "ok" if ready else "degraded",

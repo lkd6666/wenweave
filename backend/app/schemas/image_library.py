@@ -8,16 +8,23 @@ from pydantic import BaseModel, Field
 
 ImageLibraryModeValue = Literal["personal", "shared"]
 ImageLibrarySourceValue = Literal["upload", "ai", "search"]
+ImageLibrarySelectionMode = Literal["ids", "all", "none", "delta"]
+ImageLibrarySettingsScope = Literal["all", "shared", "unshared"]
 
 
 class ImageLibrarySettingsRead(BaseModel):
     mode: ImageLibraryModeValue
     updated_at: datetime | None = None
+    total_assets: int | None = None
+    shared_count: int | None = None
 
 
 class ImageLibrarySettingsUpdate(BaseModel):
     mode: ImageLibraryModeValue
     shared_asset_ids: list[str] = Field(default_factory=list, max_length=10_000)
+    selection_mode: ImageLibrarySelectionMode = "ids"
+    add_asset_ids: list[str] = Field(default_factory=list, max_length=10_000)
+    remove_asset_ids: list[str] = Field(default_factory=list, max_length=10_000)
 
 
 class ImageLibraryAssetRead(BaseModel):
@@ -46,6 +53,15 @@ class ImageLibraryListRead(BaseModel):
     page: int
     page_size: int
     mode: ImageLibraryModeValue
+
+
+class ImageLibrarySettingsAssetPageRead(BaseModel):
+    items: list[ImageLibraryAssetRead]
+    total: int
+    page: int
+    page_size: int
+    total_assets: int
+    shared_count: int
 
 
 class ImageLibraryAssetUpdate(BaseModel):

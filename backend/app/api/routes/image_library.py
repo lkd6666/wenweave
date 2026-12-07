@@ -4,14 +4,14 @@ import logging
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from sqlalchemy import func
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_admin
 from app.api.routes.image_generations import _document_or_404, _require_idle_document
 from app.db.session import get_db
 from app.models.image_generation import ImageLibraryAsset, ImageLibraryMode, ImageLibrarySource
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.schemas.image_library import (
     ImageLibraryAssetRead,
     ImageLibraryAssetUpdate,
@@ -19,7 +19,9 @@ from app.schemas.image_library import (
     ImageLibraryCoverApply,
     ImageLibraryListRead,
     ImageLibrarySearchImport,
+    ImageLibrarySettingsAssetPageRead,
     ImageLibrarySettingsRead,
+    ImageLibrarySettingsScope,
     ImageLibrarySettingsUpdate,
 )
 from app.schemas.chat_images import ChatImageAttachmentRead, ChatImageLibraryReference, ChatImageLibraryBatchReference
@@ -37,8 +39,10 @@ from app.services.document_versions import create_document_version
 from app.models.document_version import DocumentVersionSource
 from app.services.image_library import (
     asset_payload,
+    asset_payloads,
     create_library_asset,
     get_or_create_settings,
+    get_or_create_settings_with_flag,
     library_mode,
     refreshed_asset_url,
     soft_delete,
@@ -73,16 +77,46 @@ def _asset_or_404(db: Session, asset_id: str, user: User) -> tuple[ImageLibraryA
     return asset, mode
 
 
+def _settings_asset_counts(db: Session) -> tuple[int, int]:
+    total, shared = (
+        db.query(
+            func.count(ImageLibraryAsset.id),
+            func.coalesce(func.sum(case((ImageLibraryAsset.is_shared.is_(True), 1), else_=0)), 0),
+        )
+        .filter(ImageLibraryAsset.deleted_at.is_(None))
+        .one()
+    )
+    return int(total or 0), int(shared or 0)
+
+
+def _require_existing_asset_ids(db: Session, asset_ids: set[str]) -> None:
+    if not asset_ids:
+        return
+    existing = {
+        row[0]
+        for row in db.query(ImageLibraryAsset.id)
+        .filter(ImageLibraryAsset.deleted_at.is_(None), ImageLibraryAsset.id.in_(asset_ids))
+        .all()
+    }
+    if existing != asset_ids:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="共享图片选择中包含不存在的素材")
+
+
 @router.get("/settings", response_model=ImageLibrarySettingsRead)
 def get_image_library_settings(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
-    del current_user
-    settings = get_or_create_settings(db)
-    db.commit()
-    db.refresh(settings)
-    return {"mode": settings.mode.value, "updated_at": settings.updated_at}
+    settings, created = get_or_create_settings_with_flag(db)
+    if created:
+        db.commit()
+        db.refresh(settings)
+    payload: dict[str, object] = {"mode": settings.mode.value, "updated_at": settings.updated_at}
+    if current_user.role == UserRole.ADMIN:
+        total_assets, shared_count = _settings_asset_counts(db)
+        payload["total_assets"] = total_assets
+        payload["shared_count"] = shared_count
+    return payload
 
 
 @router.get("/settings/assets", response_model=list[ImageLibraryAssetRead])
@@ -93,10 +127,58 @@ def list_settings_assets(
     rows = (
         db.query(ImageLibraryAsset)
         .filter(ImageLibraryAsset.deleted_at.is_(None))
-        .order_by(ImageLibraryAsset.created_at.desc())
+        .order_by(ImageLibraryAsset.created_at.desc(), ImageLibraryAsset.id.desc())
         .all()
     )
-    return [asset_payload(db, row, current_user, ImageLibraryMode.SHARED) for row in rows]
+    return asset_payloads(db, rows, current_user, ImageLibraryMode.SHARED)
+
+
+@router.get("/settings/assets/page", response_model=ImageLibrarySettingsAssetPageRead)
+def list_settings_assets_page(
+    q: str = Query(default="", max_length=256),
+    scope: ImageLibrarySettingsScope = Query(default="all"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=36, ge=1, le=100),
+    current_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    total_assets, shared_count = _settings_asset_counts(db)
+    query = db.query(ImageLibraryAsset).filter(ImageLibraryAsset.deleted_at.is_(None))
+    if scope == "shared":
+        query = query.filter(ImageLibraryAsset.is_shared.is_(True))
+    elif scope == "unshared":
+        query = query.filter(ImageLibraryAsset.is_shared.is_(False))
+    keyword = q.strip()
+    if keyword:
+        pattern = f"%{keyword}%"
+        query = query.outerjoin(User, User.id == ImageLibraryAsset.owner_id).filter(
+            or_(
+                ImageLibraryAsset.name.ilike(pattern),
+                User.display_name.ilike(pattern),
+                User.username.ilike(pattern),
+            )
+        )
+        total = int(query.with_entities(func.count(ImageLibraryAsset.id)).scalar() or 0)
+    elif scope == "shared":
+        total = shared_count
+    elif scope == "unshared":
+        total = max(0, total_assets - shared_count)
+    else:
+        total = total_assets
+    rows = (
+        query.order_by(ImageLibraryAsset.created_at.desc(), ImageLibraryAsset.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+    return {
+        "items": asset_payloads(db, rows, current_user, ImageLibraryMode.SHARED),
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_assets": total_assets,
+        "shared_count": shared_count,
+    }
 
 
 @router.put("/settings", response_model=ImageLibrarySettingsRead)
@@ -106,28 +188,71 @@ def update_image_library_settings(
     db: Session = Depends(get_db),
 ) -> dict:
     settings = get_or_create_settings(db)
-    selected = set(payload.shared_asset_ids)
     if payload.mode == "shared":
-        existing = {
-            row[0]
-            for row in db.query(ImageLibraryAsset.id)
-            .filter(ImageLibraryAsset.deleted_at.is_(None), ImageLibraryAsset.id.in_(selected))
-            .all()
-        } if selected else set()
-        if existing != selected:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="共享图片选择中包含不存在的素材")
-        db.query(ImageLibraryAsset).filter(ImageLibraryAsset.deleted_at.is_(None)).update(
-            {ImageLibraryAsset.is_shared: False}, synchronize_session=False
-        )
-        if selected:
-            db.query(ImageLibraryAsset).filter(ImageLibraryAsset.id.in_(selected)).update(
+        selection_mode = payload.selection_mode
+        if selection_mode == "ids":
+            selected = set(payload.shared_asset_ids)
+            _require_existing_asset_ids(db, selected)
+            db.query(ImageLibraryAsset).filter(ImageLibraryAsset.deleted_at.is_(None)).update(
+                {ImageLibraryAsset.is_shared: False}, synchronize_session=False
+            )
+            if selected:
+                db.query(ImageLibraryAsset).filter(
+                    ImageLibraryAsset.deleted_at.is_(None),
+                    ImageLibraryAsset.id.in_(selected),
+                ).update({ImageLibraryAsset.is_shared: True}, synchronize_session=False)
+        elif selection_mode == "all":
+            removed = set(payload.remove_asset_ids)
+            _require_existing_asset_ids(db, removed)
+            db.query(ImageLibraryAsset).filter(ImageLibraryAsset.deleted_at.is_(None)).update(
                 {ImageLibraryAsset.is_shared: True}, synchronize_session=False
             )
+            if removed:
+                db.query(ImageLibraryAsset).filter(
+                    ImageLibraryAsset.deleted_at.is_(None),
+                    ImageLibraryAsset.id.in_(removed),
+                ).update({ImageLibraryAsset.is_shared: False}, synchronize_session=False)
+        elif selection_mode == "none":
+            added = set(payload.add_asset_ids)
+            _require_existing_asset_ids(db, added)
+            db.query(ImageLibraryAsset).filter(ImageLibraryAsset.deleted_at.is_(None)).update(
+                {ImageLibraryAsset.is_shared: False}, synchronize_session=False
+            )
+            if added:
+                db.query(ImageLibraryAsset).filter(
+                    ImageLibraryAsset.deleted_at.is_(None),
+                    ImageLibraryAsset.id.in_(added),
+                ).update({ImageLibraryAsset.is_shared: True}, synchronize_session=False)
+        else:
+            added = set(payload.add_asset_ids)
+            removed = set(payload.remove_asset_ids)
+            if added & removed:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="同一张图片不能同时加入和移出共享集合",
+                )
+            _require_existing_asset_ids(db, added | removed)
+            if added:
+                db.query(ImageLibraryAsset).filter(
+                    ImageLibraryAsset.deleted_at.is_(None),
+                    ImageLibraryAsset.id.in_(added),
+                ).update({ImageLibraryAsset.is_shared: True}, synchronize_session=False)
+            if removed:
+                db.query(ImageLibraryAsset).filter(
+                    ImageLibraryAsset.deleted_at.is_(None),
+                    ImageLibraryAsset.id.in_(removed),
+                ).update({ImageLibraryAsset.is_shared: False}, synchronize_session=False)
     settings.mode = ImageLibraryMode(payload.mode)
     settings.updated_by_id = current_user.id
     db.commit()
     db.refresh(settings)
-    return {"mode": settings.mode.value, "updated_at": settings.updated_at}
+    total_assets, shared_count = _settings_asset_counts(db)
+    return {
+        "mode": settings.mode.value,
+        "updated_at": settings.updated_at,
+        "total_assets": total_assets,
+        "shared_count": shared_count,
+    }
 
 
 @router.get("/assets", response_model=ImageLibraryListRead)
@@ -152,7 +277,7 @@ def list_image_library_assets(
         .all()
     )
     return {
-        "items": [asset_payload(db, row, current_user, mode) for row in rows],
+        "items": asset_payloads(db, rows, current_user, mode),
         "total": total,
         "page": page,
         "page_size": page_size,
@@ -199,7 +324,7 @@ async def upload_image_library_assets(
         for asset in assets:
             db.refresh(asset)
         mode = library_mode(db)
-        return [asset_payload(db, asset, current_user, mode) for asset in assets]
+        return asset_payloads(db, assets, current_user, mode)
     except HTTPException:
         db.rollback()
         for stored in stored_rows:

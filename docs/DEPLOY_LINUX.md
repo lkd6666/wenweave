@@ -143,7 +143,7 @@ User=yibanpaiban
 Group=yibanpaiban
 WorkingDirectory=/opt/yibanpaiban/backend
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/opt/yibanpaiban/backend/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8001 --workers 1 --no-proxy-headers --log-config /opt/yibanpaiban/backend/uvicorn-log.json
+ExecStart=/opt/yibanpaiban/backend/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8001 --workers 1 --no-proxy-headers --timeout-graceful-shutdown 5 --log-config /opt/yibanpaiban/backend/uvicorn-log.json
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
@@ -162,7 +162,7 @@ sudo systemctl status yibanpaiban --no-pager
 curl http://127.0.0.1:8001/api/health/ready
 ```
 
-若启动失败，使用 `sudo journalctl -u yibanpaiban -e --no-pager` 查看日志，优先检查 MySQL 连接、`.env` 权限和生产密钥。不要移除 `--no-proxy-headers`；应用仅会信任 `TRUSTED_PROXY_CIDRS` 中的反向代理地址。
+若启动失败，使用 `sudo journalctl -u yibanpaiban -e --no-pager` 查看日志，优先检查 MySQL 连接、`.env` 权限和生产密钥。不要移除 `--no-proxy-headers`；应用仅会信任 `TRUSTED_PROXY_CIDRS` 中的反向代理地址。建议保留 `--timeout-graceful-shutdown 5`，避免重启时前端全局 SSE 长连接无限阻塞 `SIGTERM`。
 
 ## 6. 配置 Nginx 与 HTTPS
 

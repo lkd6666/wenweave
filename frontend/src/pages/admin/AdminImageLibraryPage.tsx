@@ -1,50 +1,252 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Alert, Button, Card, Checkbox, Empty, Input, Modal, Radio, Space, Spin, Typography, message } from 'antd'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Alert, Button, Card, Checkbox, Empty, Input, Modal, Pagination, Radio, Segmented, Space, Spin, Typography, message } from 'antd'
 import { SaveOutlined } from '@ant-design/icons'
 import { imageLibraryApi } from '../../api/imageLibrary'
+import type { ImageLibrarySettingsScope, ImageLibrarySettingsUpdatePayload } from '../../api/imageLibrary'
 import { ApiError } from '../../api/client'
 import type { ImageLibraryAsset, ImageLibraryMode } from '../../types'
 
 const { Text, Title } = Typography
+const PAGE_SIZE = 36
+const SEARCH_DEBOUNCE_MS = 250
+
+type BaseSelection = 'server' | 'all' | 'none'
+
+function isAssetSelected(
+  asset: ImageLibraryAsset,
+  baseSelection: BaseSelection,
+  addedIds: Set<string>,
+  removedIds: Set<string>,
+): boolean {
+  if (baseSelection === 'all') return !removedIds.has(asset.id)
+  if (baseSelection === 'none') return addedIds.has(asset.id)
+  return asset.is_shared ? !removedIds.has(asset.id) : addedIds.has(asset.id)
+}
 
 export default function AdminImageLibraryPage() {
   const [mode, setMode] = useState<ImageLibraryMode>('personal')
   const [savedMode, setSavedMode] = useState<ImageLibraryMode>('personal')
-  const [assets, setAssets] = useState<ImageLibraryAsset[]>([])
-  const [sharedIds, setSharedIds] = useState<string[]>([])
-  const [query, setQuery] = useState('')
-  const [loading, setLoading] = useState(true)
+  const [settingsLoading, setSettingsLoading] = useState(true)
+  const [assetsLoading, setAssetsLoading] = useState(false)
   const [saving, setSaving] = useState(false)
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  const [assets, setAssets] = useState<ImageLibraryAsset[]>([])
+  const [page, setPage] = useState(1)
+  const [pageTotal, setPageTotal] = useState(0)
+  const [totalAssets, setTotalAssets] = useState(0)
+  const [serverSharedCount, setServerSharedCount] = useState(0)
+
+  const [scope, setScope] = useState<ImageLibrarySettingsScope>('all')
+  const [queryInput, setQueryInput] = useState('')
+  const [debouncedQuery, setDebouncedQuery] = useState('')
+
+  const [baseSelection, setBaseSelection] = useState<BaseSelection>('server')
+  const [addedIds, setAddedIds] = useState<Set<string>>(() => new Set())
+  const [removedIds, setRemovedIds] = useState<Set<string>>(() => new Set())
+  const assetsRequestSeqRef = useRef(0)
+
+  const resetSelectionOverrides = useCallback(() => {
+    setBaseSelection('server')
+    setAddedIds(new Set())
+    setRemovedIds(new Set())
+  }, [])
+
+  const loadSettings = useCallback(async () => {
+    setSettingsLoading(true)
     try {
-      const [settings, allAssets] = await Promise.all([imageLibraryApi.settings(), imageLibraryApi.settingsAssets()])
+      const settings = await imageLibraryApi.settings()
       setMode(settings.mode)
       setSavedMode(settings.mode)
-      setAssets(allAssets)
-      setSharedIds(allAssets.filter((asset) => asset.is_shared).map((asset) => asset.id))
+      if (typeof settings.total_assets === 'number') setTotalAssets(settings.total_assets)
+      if (typeof settings.shared_count === 'number') setServerSharedCount(settings.shared_count)
+      resetSelectionOverrides()
     } catch (error) {
       message.error(error instanceof ApiError ? String(error.detail) : '加载图片库设置失败')
     } finally {
-      setLoading(false)
+      setSettingsLoading(false)
+    }
+  }, [resetSelectionOverrides])
+
+  const loadAssetsPage = useCallback(async (
+    nextPage: number,
+    nextQuery: string,
+    nextScope: ImageLibrarySettingsScope,
+  ) => {
+    const seq = ++assetsRequestSeqRef.current
+    setAssetsLoading(true)
+    try {
+      const result = await imageLibraryApi.settingsAssetsPage({
+        page: nextPage,
+        page_size: PAGE_SIZE,
+        q: nextQuery.trim() || undefined,
+        scope: nextScope,
+      })
+      if (seq !== assetsRequestSeqRef.current) return
+      setAssets(result.items)
+      setPage(result.page)
+      setPageTotal(result.total)
+      setTotalAssets(result.total_assets)
+      setServerSharedCount(result.shared_count)
+    } catch (error) {
+      if (seq !== assetsRequestSeqRef.current) return
+      message.error(error instanceof ApiError ? String(error.detail) : '加载历史图片列表失败')
+    } finally {
+      if (seq === assetsRequestSeqRef.current) {
+        setAssetsLoading(false)
+      }
     }
   }, [])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    void loadSettings()
+  }, [loadSettings])
 
-  const filtered = useMemo(() => {
-    const normalized = query.trim().toLowerCase()
-    return normalized ? assets.filter((asset) => `${asset.name} ${asset.owner_name}`.toLowerCase().includes(normalized)) : assets
-  }, [assets, query])
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery((prev) => {
+        if (prev === queryInput) return prev
+        setPage(1)
+        return queryInput
+      })
+    }, SEARCH_DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
+  }, [queryInput])
+
+  useEffect(() => {
+    if (settingsLoading || mode !== 'shared') return
+    void loadAssetsPage(page, debouncedQuery, scope)
+  }, [settingsLoading, mode, page, debouncedQuery, scope, loadAssetsPage])
+
+  const selectedCount = useMemo(() => {
+    if (baseSelection === 'all') return Math.max(0, totalAssets - removedIds.size)
+    if (baseSelection === 'none') return Math.min(totalAssets, addedIds.size)
+    return Math.max(0, Math.min(totalAssets, serverSharedCount + addedIds.size - removedIds.size))
+  }, [baseSelection, totalAssets, serverSharedCount, addedIds, removedIds])
+
+  const currentPageSelectedCount = useMemo(
+    () => assets.reduce((count, asset) => count + (isAssetSelected(asset, baseSelection, addedIds, removedIds) ? 1 : 0), 0),
+    [assets, baseSelection, addedIds, removedIds],
+  )
+
+  const toggleAsset = useCallback((asset: ImageLibraryAsset, checked: boolean) => {
+    if (baseSelection === 'all') {
+      setRemovedIds((prev) => {
+        const next = new Set(prev)
+        if (checked) next.delete(asset.id)
+        else next.add(asset.id)
+        return next
+      })
+      return
+    }
+    if (baseSelection === 'none') {
+      setAddedIds((prev) => {
+        const next = new Set(prev)
+        if (checked) next.add(asset.id)
+        else next.delete(asset.id)
+        return next
+      })
+      return
+    }
+    if (asset.is_shared) {
+      setRemovedIds((prev) => {
+        const next = new Set(prev)
+        if (checked) next.delete(asset.id)
+        else next.add(asset.id)
+        return next
+      })
+    } else {
+      setAddedIds((prev) => {
+        const next = new Set(prev)
+        if (checked) next.add(asset.id)
+        else next.delete(asset.id)
+        return next
+      })
+    }
+  }, [baseSelection])
+
+  const toggleCurrentPage = useCallback((checked: boolean) => {
+    if (!assets.length) return
+    if (baseSelection === 'all') {
+      setRemovedIds((prev) => {
+        const next = new Set(prev)
+        assets.forEach((asset) => {
+          if (checked) next.delete(asset.id)
+          else next.add(asset.id)
+        })
+        return next
+      })
+      return
+    }
+    if (baseSelection === 'none') {
+      setAddedIds((prev) => {
+        const next = new Set(prev)
+        assets.forEach((asset) => {
+          if (checked) next.add(asset.id)
+          else next.delete(asset.id)
+        })
+        return next
+      })
+      return
+    }
+    setAddedIds((prev) => {
+      const next = new Set(prev)
+      assets.forEach((asset) => {
+        if (!asset.is_shared) {
+          if (checked) next.add(asset.id)
+          else next.delete(asset.id)
+        }
+      })
+      return next
+    })
+    setRemovedIds((prev) => {
+      const next = new Set(prev)
+      assets.forEach((asset) => {
+        if (asset.is_shared) {
+          if (checked) next.delete(asset.id)
+          else next.add(asset.id)
+        }
+      })
+      return next
+    })
+  }, [assets, baseSelection])
+
+  const toggleAllAssets = useCallback((checked: boolean) => {
+    setBaseSelection(checked ? 'all' : 'none')
+    setAddedIds(new Set())
+    setRemovedIds(new Set())
+  }, [])
+
+  const buildUpdatePayload = (): ImageLibrarySettingsUpdatePayload => {
+    if (mode !== 'shared') {
+      return { mode: 'personal', selection_mode: 'delta' }
+    }
+    if (baseSelection === 'all') {
+      return { mode: 'shared', selection_mode: 'all', remove_asset_ids: Array.from(removedIds) }
+    }
+    if (baseSelection === 'none') {
+      return { mode: 'shared', selection_mode: 'none', add_asset_ids: Array.from(addedIds) }
+    }
+    return {
+      mode: 'shared',
+      selection_mode: 'delta',
+      add_asset_ids: Array.from(addedIds),
+      remove_asset_ids: Array.from(removedIds),
+    }
+  }
 
   const persist = async () => {
     setSaving(true)
     try {
-      await imageLibraryApi.updateSettings(mode, mode === 'shared' ? sharedIds : [])
-      setSavedMode(mode)
+      const updated = await imageLibraryApi.updateSettings(buildUpdatePayload())
+      setSavedMode(updated.mode)
+      setMode(updated.mode)
+      if (typeof updated.total_assets === 'number') setTotalAssets(updated.total_assets)
+      if (typeof updated.shared_count === 'number') setServerSharedCount(updated.shared_count)
+      resetSelectionOverrides()
       message.success('图片库模式已保存')
-      await load()
+      if (updated.mode === 'shared') {
+        await loadAssetsPage(page, debouncedQuery, scope)
+      }
     } catch (error) {
       message.error(error instanceof ApiError ? String(error.detail) : '保存图片库设置失败')
     } finally {
@@ -59,7 +261,7 @@ export default function AdminImageLibraryPage() {
     }
     Modal.confirm({
       title: '确认切换为全员共享图库',
-      content: `已选择 ${sharedIds.length} 张历史图片公开给全员。未勾选图片不会公开，后续可在此继续调整。`,
+      content: `已选择 ${selectedCount} 张历史图片公开给全员。未勾选图片不会公开，后续可在此继续调整。`,
       okText: '确认切换',
       cancelText: '返回选择',
       onOk: persist,
@@ -68,7 +270,7 @@ export default function AdminImageLibraryPage() {
 
   return <div className="admin-page image-library-settings-page">
     <header className="admin-page-header"><div><Title level={3}>图片库设置</Title><Text type="secondary">统一控制图片素材是个人隔离还是全员共享。</Text></div></header>
-    <Card className="image-library-settings-card">
+    <Card className="image-library-settings-card" loading={settingsLoading}>
       <Radio.Group value={mode} onChange={(event) => setMode(event.target.value)}>
         <Space orientation="vertical" size={12}>
           <Radio value="personal"><strong>个人图库</strong><Text type="secondary">每位用户只能查看和管理自己上传、生成或使用过的图片。</Text></Radio>
@@ -76,17 +278,83 @@ export default function AdminImageLibraryPage() {
         </Space>
       </Radio.Group>
       {savedMode === 'personal' && mode === 'shared' && <Alert type="warning" showIcon message="切换不会自动公开历史个人图片" description="请在下方勾选允许加入全员共享图库的历史图片。保存后，共享模式产生的新图片会自动加入共享集合。" />}
-      <Button type="primary" icon={<SaveOutlined />} loading={saving} disabled={loading} onClick={save}>保存设置</Button>
+      <Button type="primary" icon={<SaveOutlined />} loading={saving} disabled={settingsLoading} onClick={save}>保存设置</Button>
     </Card>
-    {mode === 'shared' && <Card title={`共享历史图片（已选 ${sharedIds.length}/${assets.length}）`} className="image-library-settings-assets" extra={<Input.Search allowClear placeholder="搜索图片或上传者" value={query} onChange={(event) => setQuery(event.target.value)} />}>
-      {loading ? <Spin /> : filtered.length ? <>
-        <Checkbox checked={assets.length > 0 && sharedIds.length === assets.length} indeterminate={sharedIds.length > 0 && sharedIds.length < assets.length} onChange={(event) => setSharedIds(event.target.checked ? assets.map((asset) => asset.id) : [])}>全选全部历史图片</Checkbox>
-        <div className="admin-image-library-grid">{filtered.map((asset) => <label className={`admin-image-library-item${sharedIds.includes(asset.id) ? ' is-selected' : ''}`} key={asset.id}>
-          <Checkbox checked={sharedIds.includes(asset.id)} onChange={(event) => setSharedIds((ids) => event.target.checked ? [...ids, asset.id] : ids.filter((id) => id !== asset.id))} />
-          <img src={asset.url} alt={asset.name} />
-          <span><strong title={asset.name}>{asset.name}</strong><small>{asset.owner_name}</small></span>
-        </label>)}</div>
-      </> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的历史图片" />}
+    {!settingsLoading && mode === 'shared' && <Card
+      title={`共享历史图片（已选 ${selectedCount}/${totalAssets}）`}
+      className="image-library-settings-assets"
+      extra={<Space size={8} wrap>
+        <Segmented
+          size="small"
+          value={scope}
+          onChange={(value) => {
+            setScope(value as ImageLibrarySettingsScope)
+            setPage(1)
+          }}
+          options={[
+            { label: '全部', value: 'all' },
+            { label: '已共享', value: 'shared' },
+            { label: '未共享', value: 'unshared' },
+          ]}
+        />
+        <Input.Search
+          allowClear
+          placeholder="搜索图片或上传者"
+          value={queryInput}
+          onChange={(event) => {
+            const nextValue = event.target.value
+            setQueryInput(nextValue)
+            if (!nextValue) {
+              setDebouncedQuery('')
+              setPage(1)
+            }
+          }}
+          onSearch={(value) => {
+            setQueryInput(value)
+            setDebouncedQuery(value)
+            setPage(1)
+          }}
+        />
+      </Space>}
+    >
+      <Spin spinning={assetsLoading}>
+        {assets.length ? <>
+          <Space size={16} wrap style={{ marginBottom: 12 }}>
+            <Checkbox
+              checked={totalAssets > 0 && selectedCount === totalAssets}
+              indeterminate={selectedCount > 0 && selectedCount < totalAssets}
+              onChange={(event) => toggleAllAssets(event.target.checked)}
+            >
+              全选全部历史图片（{totalAssets}）
+            </Checkbox>
+            <Checkbox
+              checked={assets.length > 0 && currentPageSelectedCount === assets.length}
+              indeterminate={currentPageSelectedCount > 0 && currentPageSelectedCount < assets.length}
+              onChange={(event) => toggleCurrentPage(event.target.checked)}
+            >
+              全选当前页（{assets.length}）
+            </Checkbox>
+          </Space>
+          <div className="admin-image-library-grid">{assets.map((asset) => {
+            const checked = isAssetSelected(asset, baseSelection, addedIds, removedIds)
+            return <label className={`admin-image-library-item${checked ? ' is-selected' : ''}`} key={asset.id}>
+              <Checkbox checked={checked} onChange={(event) => toggleAsset(asset, event.target.checked)} />
+              <img src={asset.url} alt={asset.name} loading="lazy" decoding="async" />
+              <span><strong title={asset.name}>{asset.name}</strong><small>{asset.owner_name}</small></span>
+            </label>
+          })}</div>
+          {pageTotal > PAGE_SIZE && <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 16 }}>
+            <Pagination
+              current={page}
+              pageSize={PAGE_SIZE}
+              total={pageTotal}
+              showSizeChanger={false}
+              showTotal={(total) => `共 ${total} 张`}
+              onChange={(nextPage) => setPage(nextPage)}
+            />
+          </div>}
+        </> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={assetsLoading ? '正在加载历史图片…' : '没有匹配的历史图片'} />}
+      </Spin>
     </Card>}
   </div>
 }

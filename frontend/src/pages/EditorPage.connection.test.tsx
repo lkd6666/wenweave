@@ -877,4 +877,81 @@ describe('editor connection ownership', () => {
     expect(state.chat!.recoveryNotice).toBeNull()
   })
 
+  it('applies active run checkpoint_html on refresh while running so preview does not revert to pre-run html', async () => {
+    const finish = deferred<SequencedChatStreamEvent>()
+    vi.mocked(documentsApi.get).mockResolvedValue({ ...documentDetail(1), current_html: '<p>before run</p>', is_ai_editing: true })
+    vi.mocked(chatModule.chatApi.getActiveRun).mockResolvedValue({
+      ...runInfo(1),
+      status: 'running',
+      event_sequence: 5,
+      checkpoint_html: '<p>latest mid-run edit</p>',
+      checkpoint_ahead_of_timeline: false,
+      timeline: {
+        tool_calls: [{ id: 't1', name: 'edit_file', arguments: {}, status: 'success', result: 'ok', html_changed: true }],
+        reasoning: { status: 'idle', content: '', detail: '' },
+        turn_blocks: [],
+      },
+    })
+    vi.spyOn(chatModule, 'streamChatRunEvents').mockImplementation(async function* (_docId, _runId, after) {
+      expect(after).toBe(5)
+      yield await finish.promise
+    })
+    state.documentId = 1
+    await act(async () => root.render(<EditorPage />))
+    await vi.waitFor(() => expect(state.chat!.streaming).toBe(true))
+    expect(state.preview!.html).toBe('<p>latest mid-run edit</p>')
+    await act(async () => finish.resolve({
+      event: 'final',
+      sequence: 6,
+      eventAgeMs: 0,
+      data: { content: 'done', html: '<p>latest mid-run edit</p>', html_changed: true, compliance: null, run_status: 'completed' },
+    }))
+    await vi.waitFor(() => expect(state.chat!.streaming).toBe(false))
+  })
+
+  it('applies checkpoint_html when restoring a waiting question after refresh', async () => {
+    vi.mocked(documentsApi.get).mockResolvedValue({ ...documentDetail(1), current_html: '<p>before question</p>', is_ai_editing: true })
+    vi.mocked(chatModule.chatApi.getActiveRun).mockResolvedValue({
+      ...runInfo(1),
+      status: 'waiting_for_input',
+      checkpoint_html: '<p>mid-run before question</p>',
+      user_question: {
+        id: 'question-cp', run_id: 'run-1', question: '确认样式', options: [], allow_multiple: false, include_style: false,
+      },
+    })
+    state.documentId = 1
+    await act(async () => root.render(<EditorPage />))
+    await vi.waitFor(() => expect(state.chat?.pendingUserQuestion?.id).toBe('question-cp'))
+    expect(state.preview!.html).toBe('<p>mid-run before question</p>')
+  })
+
+  it('displays collaborator AI checkpoint read-only and unlocks once the remote run ends', async () => {
+    vi.mocked(documentsApi.get).mockResolvedValue({
+      ...documentDetail(1),
+      current_html: '<p>collaborator mid-run draft</p>',
+      is_ai_editing: true,
+    })
+    vi.mocked(chatModule.chatApi.getActiveRun).mockResolvedValue(null)
+    const aiStatusSpy = vi.spyOn(documentsApi, 'aiEditingStatus').mockResolvedValue({ active_document_ids: [1] })
+    state.documentId = 1
+    await act(async () => root.render(<EditorPage />))
+    await vi.waitFor(() => expect(state.preview?.html).toBe('<p>collaborator mid-run draft</p>'))
+    await openSource()
+    await vi.waitFor(() => expect(aiStatusSpy).toHaveBeenCalled())
+    expect(state.code!.disabled).toBe(true)
+    expect(document.body.textContent).toContain('其他协作者正在使用 AI 编辑此推文')
+
+    vi.mocked(documentsApi.get).mockResolvedValue({
+      ...documentDetail(1),
+      current_html: '<p>collaborator final draft</p>',
+      is_ai_editing: false,
+    })
+    aiStatusSpy.mockResolvedValue({ active_document_ids: [] })
+    const refreshBtn = Array.from(document.querySelectorAll('button')).find((btn) => btn.textContent?.includes('刷新中间稿'))
+    expect(refreshBtn).toBeTruthy()
+    await act(async () => { refreshBtn!.click() })
+    await vi.waitFor(() => expect(state.preview!.html).toBe('<p>collaborator final draft</p>'))
+    expect(state.code!.disabled).toBe(false)
+  })
+
 })

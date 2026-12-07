@@ -454,6 +454,10 @@ class AgentRunRead(BaseModel):
     # events instead of replaying the entire answer as a stream.
     event_sequence: int = 0
     timeline: "AgentRunTimelineRead | None" = None
+    # Uncommitted in-flight HTML persisted after completed edit tools so
+    # refreshes and reconnects stay aligned with the Agent's working snapshot.
+    checkpoint_html: str | None = None
+    checkpoint_ahead_of_timeline: bool = False
     reask_activation: ChatReaskActivationRead | None = None
     user_question: ChatUserQuestionRead | None = None
 

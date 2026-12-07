@@ -16,6 +16,7 @@ class RecoveredAgentTurn:
     reasoning_trace: dict[str, str]
     turn_blocks: list[dict[str, Any]]
     recovered_event_context: bool = False
+    latest_html: str | None = None
 
     @property
     def has_recovered_context(self) -> bool:
@@ -37,6 +38,7 @@ def replay_agent_turn(
     tool_calls: list[dict[str, Any]] = []
     turn_blocks: list[dict[str, Any]] = []
     reasoning_parts: list[str] = []
+    latest_html: str | None = None
     retry_checkpoint: tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]] | None = None
 
     def finish_active_text_block() -> None:
@@ -124,11 +126,13 @@ def replay_agent_turn(
                 tool["result"] = result
                 tool["status"] = "error" if result.startswith("错误") else "success"
                 tool["preparing"] = False
-                tool["html_changed"] = bool(data.get("html"))
+                tool["html_changed"] = isinstance(data.get("html"), str)
                 tool["activity"] = data.get("activity") if isinstance(data.get("activity"), dict) else None
                 tool["model_input"] = data.get("model_input") if isinstance(data.get("model_input"), dict) else None
                 tool["read_range"] = data.get("read_range") if isinstance(data.get("read_range"), dict) else None
                 tool["change_summary"] = data.get("change_summary") if isinstance(data.get("change_summary"), dict) else None
+            if isinstance(data.get("html"), str):
+                latest_html = data["html"]
             continue
         if event == "context_compaction":
             turn_blocks.append(
@@ -181,6 +185,7 @@ def replay_agent_turn(
         reasoning_trace={"status": "thinking" if reasoning else "idle", "content": reasoning, "detail": ""},
         turn_blocks=turn_blocks,
         recovered_event_context=recovered_event_context,
+        latest_html=latest_html,
     )
 
 

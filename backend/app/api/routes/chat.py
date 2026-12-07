@@ -902,6 +902,8 @@ def _run_read(
     reask_activation: ReaskActivation | None = None,
     user_question: ChatUserQuestion | None = None,
     timeline: AgentRunTimelineRead | None = None,
+    checkpoint_html: str | None = None,
+    checkpoint_ahead_of_timeline: bool = False,
 ) -> AgentRunRead:
     return AgentRunRead(
         run_id=run.id,
@@ -912,6 +914,8 @@ def _run_read(
         error_message=run.error_message,
         event_sequence=max(0, int(run.event_sequence or 0)),
         timeline=timeline,
+        checkpoint_html=checkpoint_html,
+        checkpoint_ahead_of_timeline=checkpoint_ahead_of_timeline,
         reask_activation=(
             ChatReaskActivationRead(
                 archive_id=reask_activation.archive_id,
@@ -925,34 +929,69 @@ def _run_read(
     )
 
 
+def _active_run_checkpoint_html(run: AgentRun, document: Document | None) -> str | None:
+    """Return an active run's uncommitted HTML checkpoint when aligned with DB baseline."""
+    if run.status not in ACTIVE_RUN_STATUSES:
+        return None
+    if not run.checkpoint_html and run.checkpoint_document_html is None:
+        return None
+    if (
+        document is not None
+        and run.checkpoint_document_html is not None
+        and not same_document_html(run.checkpoint_document_html, document.current_html)
+    ):
+        return None
+    return run.checkpoint_html
+
+
+def _live_run_snapshot(
+    db: Session,
+    run: AgentRun,
+    document: Document | None = None,
+) -> tuple[AgentRunTimelineRead | None, str | None, bool]:
+    """Return replay timeline plus consistent in-flight checkpoint HTML."""
+    checkpoint_html = _active_run_checkpoint_html(run, document)
+    if run.status not in EXECUTING_RUN_STATUSES:
+        return None, checkpoint_html, False
+    event_sequence = max(0, int(run.event_sequence or 0))
+    replayed_latest_html: str | None = None
+    timeline: AgentRunTimelineRead | None = None
+    if event_sequence > 0:
+        events = (
+            db.query(AgentRunEvent)
+            .filter(AgentRunEvent.run_id == run.id, AgentRunEvent.sequence <= event_sequence)
+            .order_by(AgentRunEvent.sequence)
+            .all()
+        )
+        if events:
+            questions = db.query(ChatUserQuestion).filter(ChatUserQuestion.run_id == run.id).all()
+            question_timelines = {
+                question.id: _json_dict(question.timeline_json)
+                for question in questions
+            }
+            replayed = replay_agent_turn(events, question_timelines=question_timelines)
+            replayed_latest_html = replayed.latest_html
+            if replayed.has_recovered_context:
+                timeline = AgentRunTimelineRead(
+                    tool_calls=replayed.tool_calls,
+                    reasoning=replayed.reasoning_trace,
+                    turn_blocks=replayed.turn_blocks,
+                )
+    checkpoint_ahead = False
+    if checkpoint_html is not None:
+        if replayed_latest_html is not None:
+            checkpoint_ahead = not same_document_html(checkpoint_html, replayed_latest_html)
+        elif document is not None:
+            checkpoint_ahead = not same_document_html(checkpoint_html, document.current_html)
+        else:
+            checkpoint_ahead = True
+    return timeline, checkpoint_html, checkpoint_ahead
+
+
 def _live_run_timeline(db: Session, run: AgentRun) -> AgentRunTimelineRead | None:
     """Return a point-in-time replay snapshot for an executing Agent run."""
-    if run.status not in EXECUTING_RUN_STATUSES:
-        return None
-    event_sequence = max(0, int(run.event_sequence or 0))
-    if event_sequence == 0:
-        return None
-    events = (
-        db.query(AgentRunEvent)
-        .filter(AgentRunEvent.run_id == run.id, AgentRunEvent.sequence <= event_sequence)
-        .order_by(AgentRunEvent.sequence)
-        .all()
-    )
-    if not events:
-        return None
-    questions = db.query(ChatUserQuestion).filter(ChatUserQuestion.run_id == run.id).all()
-    question_timelines = {
-        question.id: _json_dict(question.timeline_json)
-        for question in questions
-    }
-    replayed = replay_agent_turn(events, question_timelines=question_timelines)
-    if not replayed.has_recovered_context:
-        return None
-    return AgentRunTimelineRead(
-        tool_calls=replayed.tool_calls,
-        reasoning=replayed.reasoning_trace,
-        turn_blocks=replayed.turn_blocks,
-    )
+    timeline, _checkpoint_html, _checkpoint_ahead = _live_run_snapshot(db, run)
+    return timeline
 
 
 def _run_lease_expired(run: AgentRun) -> bool:
@@ -2758,7 +2797,7 @@ async def compact_chat_context(
 def get_active_run(
     document_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ) -> AgentRunRead | None:
-    _get_accessible_document(db, document_id, current_user)
+    document = _get_accessible_document(db, document_id, current_user)
     run = (
         db.query(AgentRun)
         .filter(
@@ -2770,14 +2809,21 @@ def get_active_run(
         .with_for_update()
         .first()
     )
+    if not run:
+        return None
     question = (
         db.query(ChatUserQuestion)
         .filter(ChatUserQuestion.run_id == run.id, ChatUserQuestion.status == ChatUserQuestionStatus.WAITING)
         .first()
-        if run
-        else None
     )
-    return _run_read(run, user_question=question, timeline=_live_run_timeline(db, run)) if run else None
+    timeline, checkpoint_html, checkpoint_ahead = _live_run_snapshot(db, run, document)
+    return _run_read(
+        run,
+        user_question=question,
+        timeline=timeline,
+        checkpoint_html=checkpoint_html,
+        checkpoint_ahead_of_timeline=checkpoint_ahead,
+    )
 
 
 @router.get("/{document_id}/chat-runs/by-client-request/{client_request_id}", response_model=AgentRunRead | None)
@@ -2821,7 +2867,14 @@ def get_chat_run(
         .filter(ChatUserQuestion.run_id == run.id, ChatUserQuestion.status == ChatUserQuestionStatus.WAITING)
         .first()
     )
-    return _run_read(run, user_question=question, timeline=_live_run_timeline(db, run))
+    timeline, checkpoint_html, checkpoint_ahead = _live_run_snapshot(db, run, document)
+    return _run_read(
+        run,
+        user_question=question,
+        timeline=timeline,
+        checkpoint_html=checkpoint_html,
+        checkpoint_ahead_of_timeline=checkpoint_ahead,
+    )
 
 
 @router.post("/{document_id}/chat", response_model=AgentRunRead, status_code=status.HTTP_202_ACCEPTED)
@@ -5022,7 +5075,7 @@ async def _execute_agent_run(
                         matched_tool["result"] = data.get("result", "")
                         matched_tool["status"] = "error" if str(data.get("result", "")).startswith("错误") else "success"
                         matched_tool["preparing"] = False
-                        matched_tool["html_changed"] = bool(data.get("html"))
+                        matched_tool["html_changed"] = isinstance(data.get("html"), str)
                         matched_tool["activity"] = data.get("activity")
                         if isinstance(data.get("model_input"), dict):
                             matched_tool["model_input"] = data["model_input"]
@@ -5033,7 +5086,7 @@ async def _execute_agent_run(
                         run_id=run_id,
                         tool_name=data.get("name"),
                     )
-                    if data.get("html"):
+                    if isinstance(data.get("html"), str):
                         latest_html = data["html"]
                     else:
                         # Tool activity is intentionally payload-safe; the

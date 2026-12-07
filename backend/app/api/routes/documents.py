@@ -88,6 +88,7 @@ from app.services.document_versions import (
     create_document_version,
     materialize_document_version,
 )
+from app.services.document_html import same_document_html
 from app.services.document_images import DocumentImageStorageError, StoredDocumentImage, store_document_image
 from app.services.document_image_localization import (
     cleanup_document_localization,
@@ -1173,8 +1174,30 @@ async def get_crop_source_image(
 @router.get("/{document_id}", response_model=DocumentDetail)
 def get_document(
     document_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)
-) -> Document:
-    return _get_accessible_document(db, document_id, current_user)
+) -> DocumentDetail:
+    document = _get_accessible_document(db, document_id, current_user)
+    detail = DocumentDetail.model_validate(document)
+    if not detail.is_ai_editing:
+        return detail
+    active_checkpoint = (
+        db.query(AgentRun.checkpoint_html, AgentRun.checkpoint_document_html)
+        .filter(
+            AgentRun.document_id == document_id,
+            AgentRun.status.in_(ACTIVE_AGENT_RUN_STATUSES),
+        )
+        .order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
+        .first()
+    )
+    if active_checkpoint is None:
+        return detail
+    has_checkpoint = bool(active_checkpoint.checkpoint_html) or active_checkpoint.checkpoint_document_html is not None
+    baseline_matches = (
+        active_checkpoint.checkpoint_document_html is None
+        or same_document_html(active_checkpoint.checkpoint_document_html, document.current_html)
+    )
+    if has_checkpoint and baseline_matches:
+        return detail.model_copy(update={"current_html": active_checkpoint.checkpoint_html})
+    return detail
 
 
 @router.get("/{document_id}/source-access", response_model=DocumentSourceAccess)

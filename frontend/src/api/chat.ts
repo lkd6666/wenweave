@@ -80,6 +80,8 @@ export interface AgentRunInfo {
   error_message: string
   event_sequence: number
   timeline?: AgentRunTimeline | null
+  checkpoint_html?: string | null
+  checkpoint_ahead_of_timeline?: boolean
   reask_activation?: { archive_id: number; source_message_id: number; current_html: string } | null
   user_question?: ChatUserQuestion | null
 }

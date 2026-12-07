@@ -140,6 +140,24 @@ describe('official compliance report state', () => {
     ] as ToolExecution[])).toBe(official)
   })
 
+  it('invalidates an earlier compliance report once a later tool modifies html unless that edit carries a fresh report', () => {
+    const earlier = report()
+    const fresh = report({
+      isValid: false,
+      violations: [{ key: 'width', message: '新改稿存在宽度违规', items: [] }],
+    })
+    expect(latestComplianceReportFromTools([
+      { id: 'check-1', name: 'check_compliance', arguments: {}, status: 'success', html_changed: false, activity: { kind: 'check', summary: '官方合规检测通过', compliance: earlier } },
+      { id: 'edit-1', name: 'edit_file', arguments: {}, status: 'success', html_changed: true, activity: { kind: 'edit', summary: '已修改 /article.html' } },
+      { id: 'read-1', name: 'read_file', arguments: {}, status: 'success', html_changed: false },
+    ] as ToolExecution[])).toBeNull()
+
+    expect(latestComplianceReportFromTools([
+      { id: 'check-1', name: 'check_compliance', arguments: {}, status: 'success', html_changed: false, activity: { kind: 'check', summary: '官方合规检测通过', compliance: earlier } },
+      { id: 'edit-2', name: 'edit_file', arguments: {}, status: 'success', html_changed: true, activity: { kind: 'edit', summary: '已修改 /article.html', compliance: fresh } },
+    ] as ToolExecution[])).toBe(fresh)
+  })
+
   it('does not accept incomplete report-like activity data', () => {
     expect(complianceReportFromToolActivity({ kind: 'check', summary: '检测完成' })).toBeNull()
     expect(complianceReportFromToolActivity({ kind: 'check', summary: '检测完成', compliance: { isValid: true } as ComplianceReport })).toBeNull()

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react'
-import { Button, Drawer, Grid, Input, Modal, Popconfirm, Popover, Progress, Segmented, Slider, Space, Switch, Tooltip, message } from 'antd'
+import { Alert, Button, Drawer, Grid, Input, Modal, Popconfirm, Popover, Progress, Segmented, Slider, Space, Switch, Tooltip, message } from 'antd'
 import { AppstoreOutlined, ArrowLeftOutlined, BulbOutlined, CloudDownloadOutlined, CopyOutlined, EditOutlined, FileSearchOutlined, HistoryOutlined, LinkOutlined, MoonOutlined, MoreOutlined, RedoOutlined, ReloadOutlined, SafetyCertificateOutlined, SaveOutlined, SelectOutlined, SendOutlined, UndoOutlined } from '@ant-design/icons'
 import { useNavigate, useParams } from 'react-router'
 import ChatPanel, { type ChatRunNotice, type QueuedChatMessage, type ReaskConflictNotice } from '../components/ChatPanel'
@@ -188,9 +188,16 @@ export function latestComplianceReportFromTools(
 ): ComplianceReport | null {
   if (!Array.isArray(tools)) return null
   for (const tool of [...tools].reverse()) {
-    if (tool.name !== 'check_compliance') continue
     const report = complianceReportFromToolActivity(tool.activity)
-    if (report) return report
+    if (tool.name === 'check_compliance') {
+      if (report) return report
+      continue
+    }
+    // A subsequent edit invalidates earlier compliance checks unless that edit
+    // tool itself carried a valid compliance snapshot for the new HTML.
+    if (tool.html_changed) {
+      return report
+    }
   }
   return null
 }
@@ -556,7 +563,13 @@ export default function EditorPage() {
   const [chatQueuePaused, setChatQueuePaused] = useState(false)
   const [pendingUserQuestion, setPendingUserQuestion] = useState<ChatUserQuestion | null>(null)
   const [questionSubmitting, setQuestionSubmitting] = useState(false)
-  const documentEditingLocked = streaming || Boolean(pendingUserQuestion) || questionSubmitting
+  const [documentAiEditing, setDocumentAiEditing] = useState(false)
+  const documentAiEditingRef = useRef(false)
+  documentAiEditingRef.current = documentAiEditing
+  const [activeRunChecked, setActiveRunChecked] = useState(false)
+  const ownRunActive = streaming || Boolean(pendingUserQuestion) || questionSubmitting
+  const collaboratorAiEditing = documentAiEditing && activeRunChecked && !ownRunActive
+  const documentEditingLocked = ownRunActive || documentAiEditing
   const [reaskConflict, setReaskConflict] = useState<ReaskConflictState | null>(null)
   const [resolvingReaskConflict, setResolvingReaskConflict] = useState(false)
 
@@ -928,6 +941,9 @@ export default function EditorPage() {
       markLoadStepCompleted('resources')
       setTitle(doc.title)
       setHasSourceFile(doc.has_source_file)
+      documentAiEditingRef.current = Boolean(doc.is_ai_editing)
+      setDocumentAiEditing(Boolean(doc.is_ai_editing))
+      setActiveRunChecked(false)
       setDocumentGroupId(doc.group_id)
       setDocumentVisibility({
         visibility_mode: doc.visibility_mode,
@@ -1056,6 +1072,9 @@ export default function EditorPage() {
     setThinkingStatus(null)
     setPendingUserQuestion(null)
     setQuestionSubmitting(false)
+    documentAiEditingRef.current = false
+    setDocumentAiEditing(false)
+    setActiveRunChecked(false)
     questionAnswerRequestRef.current = null
     questionTimeoutRecoveryRef.current = null
     loadDocument()
@@ -1722,7 +1741,7 @@ export default function EditorPage() {
     const reaskFromMessageId = !existingRunId && !layoutReferenceId ? pendingReaskMessageId : null
     let persistedHtml: string | null
     if (existingRunId) {
-      persistedHtml = html
+      persistedHtml = htmlRef.current
     } else if (pendingReaskMessageId !== null && !layoutReferenceId) {
       if (draftHtmlRef.current !== htmlRef.current) {
         setReaskConflict({ kind: 'local_draft' })
@@ -2003,6 +2022,7 @@ export default function EditorPage() {
           ])
           if (!ownsConnection()) return
           applyExternalHtml(freshDocument.current_html)
+          setDocumentAiEditing(Boolean(freshDocument.is_ai_editing))
           setPreviewRevision((value) => value + 1)
           setRecentMessages(freshMessages)
           invalidateCompliance()
@@ -2158,7 +2178,7 @@ export default function EditorPage() {
                 result: evt.data.result,
                 status: evt.data.result.startsWith('错误') ? 'error' : 'success',
                 preparing: false,
-                html_changed: Boolean(evt.data.html),
+                html_changed: typeof evt.data.html === 'string',
                 activity: evt.data.activity ?? null,
                 model_input: evt.data.model_input ?? null,
                 read_range: evt.data.read_range ?? null,
@@ -2177,11 +2197,13 @@ export default function EditorPage() {
             const report = complianceReportFromToolActivity(evt.data.activity)
             if (report) setCompliance(report)
           }
-          if (evt.data.html) {
+          if (typeof evt.data.html === 'string') {
             latestHtml = evt.data.html
             applyExternalHtml(latestHtml)
             setPreviewRevision((value) => value + 1)
-            invalidateCompliance()
+            const editCompliance = complianceReportFromToolActivity(evt.data.activity)
+            if (editCompliance) setCompliance(editCompliance)
+            else invalidateCompliance()
           }
         } else if (evt.event === 'compliance_check_request') {
           const requestId = typeof evt.data.request_id === 'string' ? evt.data.request_id : ''
@@ -2378,6 +2400,7 @@ export default function EditorPage() {
             setStreamNotice(null)
           }
           setConversationError(null)
+          setDocumentAiEditing(false)
           latestHtml = evt.data.html
           applyExternalHtml(latestHtml)
           setPreviewRevision((value) => value + 1)
@@ -2445,6 +2468,16 @@ export default function EditorPage() {
                 activeReasoning = timeline.reasoning ?? activeReasoning
                 accumulated = timelineContent(activeBlocks)
               }
+              if (typeof runState.checkpoint_html === 'string' && runState.checkpoint_html !== htmlRef.current) {
+                latestHtml = runState.checkpoint_html
+                applyExternalHtml(runState.checkpoint_html)
+                setPreviewRevision((value) => value + 1)
+              }
+              const recoveredCompliance = runState.checkpoint_ahead_of_timeline
+                ? null
+                : latestComplianceReportFromTools(activeTools)
+              if (recoveredCompliance) setCompliance(recoveredCompliance)
+              else invalidateCompliance()
               activeRunRef.current = run.run_id
               setPendingUserQuestion(recoveredQuestion)
               setQuestionSubmitting(false)
@@ -2473,8 +2506,14 @@ export default function EditorPage() {
               ])
               if (!ownsConnection()) return
               applyExternalHtml(freshDocument.current_html)
+              setDocumentAiEditing(Boolean(freshDocument.is_ai_editing))
               setPreviewRevision((value) => value + 1)
-              const recoveredCompliance = latestComplianceReportFromTools(runState.timeline?.tool_calls)
+              const completedAssistant = runState.assistant_message_id
+                ? freshMessages.find((item) => item.id === runState.assistant_message_id)
+                : undefined
+              const recoveredCompliance = latestComplianceReportFromTools(
+                runState.timeline?.tool_calls ?? completedAssistant?.tool_calls,
+              )
               if (recoveredCompliance) setCompliance(recoveredCompliance)
               else invalidateCompliance()
               setRecentMessages(freshMessages)
@@ -2900,6 +2939,7 @@ export default function EditorPage() {
         setPendingUserQuestion(null)
         setRecentMessages(freshMessages)
         applyExternalHtml(refreshedDocument.current_html)
+        setDocumentAiEditing(Boolean(refreshedDocument.is_ai_editing))
         setPreviewRevision((value) => value + 1)
         setVersionRefreshToken((value) => value + 1)
         setChatSessions(sessions)
@@ -2976,6 +3016,7 @@ export default function EditorPage() {
         ])
         if (!ownsStop()) return
         applyExternalHtml(refreshedDocument.current_html)
+        setDocumentAiEditing(Boolean(refreshedDocument.is_ai_editing))
         setPreviewRevision((value) => value + 1)
         setVersionRefreshToken((value) => value + 1)
         setPendingUserQuestion(null)
@@ -3251,9 +3292,39 @@ export default function EditorPage() {
           recoveredCheckRef.current = recoveryCheck
           setRecoveryNotice(null)
           setRecentMessages(freshMessages)
+          setDocumentAiEditing(Boolean(freshDocument.is_ai_editing))
           // Synchronizing history must not replace a newer unsaved source edit.
-          if (draftHtmlRef.current === htmlRef.current) applyExternalHtml(freshDocument.current_html)
+          if (draftHtmlRef.current === htmlRef.current) {
+            if (freshDocument.current_html !== htmlRef.current) {
+              applyExternalHtml(freshDocument.current_html)
+              setPreviewRevision((value) => value + 1)
+              invalidateCompliance()
+            } else {
+              applyExternalHtml(freshDocument.current_html)
+            }
+          }
+        } else if (!activeRun && documentAiEditingRef.current) {
+          try {
+            const status = await documentsApi.aiEditingStatus()
+            if (!ownsRecovery() || chatStartInProgressRef.current || chatRunConnectionRef.current) return
+            if (!status.active_document_ids.includes(docId)) {
+              const [freshDocument, freshMessages] = await Promise.all([
+                documentsApi.get(docId),
+                activeChatSessionId ? loadRecentMessages(docId, activeChatSessionId) : Promise.resolve([]),
+              ])
+              if (!ownsRecovery() || chatStartInProgressRef.current || chatRunConnectionRef.current) return
+              setRecentMessages(freshMessages)
+              setDocumentAiEditing(Boolean(freshDocument.is_ai_editing))
+              applyExternalHtml(freshDocument.current_html)
+              setPreviewRevision((value) => value + 1)
+              setVersionRefreshToken((value) => value + 1)
+              invalidateCompliance()
+            }
+          } catch {
+            // Keep locked on transient polling errors; the collaborator poll or manual refresh will retry.
+          }
         }
+        setActiveRunChecked(true)
         setRecoveryNotice(current => current?.operationId === 'history-sync' ? current : null)
         if (!activeRun || !ownsRecovery() || chatStartInProgressRef.current || chatRunConnectionRef.current || resumedRunRef.current === activeRun.run_id) return
         const resumedMessages = activeRun.session_id !== activeChatSessionId
@@ -3261,17 +3332,22 @@ export default function EditorPage() {
           : null
         if (!ownsRecovery() || chatStartInProgressRef.current || chatRunConnectionRef.current) return
         resumedRunRef.current = activeRun.run_id
+        setDocumentAiEditing(true)
         if (activeRun.session_id !== activeChatSessionId) {
           setActiveChatSessionId(activeRun.session_id)
           setRecentMessages(resumedMessages ?? [])
           setHiddenHistory([])
         }
+        if (typeof activeRun.checkpoint_html === 'string' && activeRun.checkpoint_html !== htmlRef.current) {
+          applyExternalHtml(activeRun.checkpoint_html)
+          setPreviewRevision((value) => value + 1)
+        }
         if (activeRun.status === 'waiting_for_input' && activeRun.user_question) {
           activeRunRef.current = activeRun.run_id
           setPendingUserQuestion(activeRun.user_question)
           const timeline = activeRun.user_question.timeline
+          const timelineTools = timeline && Array.isArray(timeline.tool_calls) ? timeline.tool_calls : []
           if (timeline) {
-            const timelineTools = Array.isArray(timeline.tool_calls) ? timeline.tool_calls : []
             const timelineBlocks = Array.isArray(timeline.turn_blocks) ? timeline.turn_blocks : []
             setToolActivities(timelineTools)
             setStreamBlocks(timelineBlocks)
@@ -3279,10 +3355,20 @@ export default function EditorPage() {
             const latestContent = [...timelineBlocks].reverse().find((block) => block.type === 'content')
             setStreamText(latestContent?.content ?? '')
           }
+          const recoveredCompliance = activeRun.checkpoint_ahead_of_timeline
+            ? null
+            : latestComplianceReportFromTools(timelineTools)
+          if (recoveredCompliance) setCompliance(recoveredCompliance)
+          else invalidateCompliance()
           setQuestionSubmitting(false)
           setThinkingStatus('等待你确认排版偏好')
           return
         }
+        const recoveredCompliance = activeRun.checkpoint_ahead_of_timeline
+          ? null
+          : latestComplianceReportFromTools(activeRun.timeline?.tool_calls)
+        if (recoveredCompliance) setCompliance(recoveredCompliance)
+        else invalidateCompliance()
         setThinkingStatus('正在恢复 Agent 输出…')
         await resumeHandlerRef.current?.(
           activeRun.run_id,
@@ -3301,7 +3387,40 @@ export default function EditorPage() {
       disposed = true
       controller.abort()
     }
-  }, [activeChatSessionId, chatSubmitting, docId, loadRecentMessages, loading, pageVisible, recoveryCheck, setRecentMessages, streaming, applyExternalHtml])
+  }, [activeChatSessionId, chatSubmitting, docId, invalidateCompliance, loadRecentMessages, loading, pageVisible, recoveryCheck, setRecentMessages, streaming, applyExternalHtml])
+
+  useEffect(() => {
+    if (!docId || loading || !pageVisible || !collaboratorAiEditing) return
+    let disposed = false
+    const loadVersion = documentLoadVersionRef.current
+    const ownsSync = () => !disposed && loadVersion === documentLoadVersionRef.current && attachedEditorDocumentRef.current === docId
+    const syncOnce = async () => {
+      try {
+        const status = await documentsApi.aiEditingStatus()
+        if (!ownsSync() || status.active_document_ids.includes(docId)) return
+        const [freshDocument, freshMessages] = await Promise.all([
+          documentsApi.get(docId),
+          activeChatSessionId ? loadRecentMessages(docId, activeChatSessionId) : Promise.resolve([]),
+        ])
+        if (!ownsSync() || chatStartInProgressRef.current || chatRunConnectionRef.current) return
+        setDocumentAiEditing(Boolean(freshDocument.is_ai_editing))
+        setRecentMessages(freshMessages)
+        applyExternalHtml(freshDocument.current_html)
+        setPreviewRevision((value) => value + 1)
+        setVersionRefreshToken((value) => value + 1)
+        invalidateCompliance()
+      } catch {
+        // Retry on the next interval without disturbing the collaborator's view.
+      }
+    }
+    const timer = window.setInterval(() => {
+      void syncOnce()
+    }, 4000)
+    return () => {
+      disposed = true
+      window.clearInterval(timer)
+    }
+  }, [activeChatSessionId, applyExternalHtml, collaboratorAiEditing, docId, invalidateCompliance, loadRecentMessages, loading, pageVisible, setRecentMessages])
 
   const handleVersionRestored = async (document: { title: string; current_html: string }) => {
     if (!ownsRenderedMutation() || documentEditingLockedRef.current) return
@@ -3710,12 +3829,26 @@ export default function EditorPage() {
                 />
               </Tooltip>
             )}
-            <Button icon={<ReloadOutlined />} disabled={documentEditingLocked || saving} onClick={loadDocument}>
+            <Button icon={<ReloadOutlined />} disabled={ownRunActive || saving} onClick={loadDocument}>
               刷新
             </Button>
           </Space>
         )}
       </div>
+
+      {collaboratorAiEditing && (
+        <Alert
+          type="info"
+          banner
+          showIcon
+          message="其他协作者正在使用 AI 编辑此推文，当前显示最新未完成中间稿，完成后将自动同步并解锁。"
+          action={
+            <Button size="small" type="link" disabled={saving} onClick={() => void loadDocument()}>
+              刷新中间稿
+            </Button>
+          }
+        />
+      )}
 
       <div
         ref={columnsRef}
@@ -4098,7 +4231,7 @@ export default function EditorPage() {
             )}
             <Button
               icon={<ReloadOutlined />}
-              disabled={documentEditingLocked || saving}
+              disabled={ownRunActive || saving}
               onClick={() => {
                 setMobileActionsDrawerOpen(false)
                 void loadDocument()

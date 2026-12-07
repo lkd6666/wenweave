@@ -6734,6 +6734,9 @@ def _build_editor_graph(
                 "targets": [{"path": summary["path"], "before": item.get("before", ""),
                              "after": item.get("after", "")} for item in summary.get("changes", [])[:20]],
                 "details": {"path": summary["path"], "changes": summary.get("changes", [])}})
+            raw_compliance = summary.get("compliance")
+            if isinstance(raw_compliance, dict) and isinstance(raw_compliance.get("engine"), dict):
+                activity["compliance"] = raw_compliance
         validation_warning = not validation.valid
         if validation_warning:
             activity["validation_warning"] = True

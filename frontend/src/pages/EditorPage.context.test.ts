@@ -145,12 +145,26 @@ describe('official compliance report state', () => {
     expect(complianceReportFromToolActivity({ kind: 'check', summary: '检测完成', compliance: { isValid: true } as ComplianceReport })).toBeNull()
   })
 
+  it('does not treat static-only partial results as full passes and flags static violations as errors', () => {
+    expect(getComplianceButtonStatus(report({
+      engine: { ...report().engine, available: true, mode: 'static', skippedRules: ['width', 'darkmode'] },
+      isValid: null,
+      violations: [],
+    }))).toBe('warning')
+    expect(getComplianceButtonStatus(report({
+      engine: { ...report().engine, available: true, mode: 'static', skippedRules: ['width', 'darkmode'] },
+      isValid: false,
+      violations: [{ key: 'caret-color', message: '静态违规', items: [] }],
+    }))).toBe('error')
+  })
+
   it('never schedules a browser-side compliance API request after editing', () => {
     const source = readFileSync(new URL('./EditorPage.tsx', import.meta.url), 'utf8')
 
     expect(source).not.toContain('scheduleComplianceCheck')
     expect(source).toContain('invalidateCompliance')
     expect(source).toContain('handleManualComplianceCheck')
+    expect(source).toContain('runBrowserComplianceCheck(snapshot)')
     expect(source).toContain('complianceApi.check(snapshot)')
     expect(source.match(/complianceApi\.check/g)).toHaveLength(1)
   })

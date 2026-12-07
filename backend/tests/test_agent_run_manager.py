@@ -624,7 +624,7 @@ class AgentRunManagerTests(unittest.IsolatedAsyncioTestCase):
             )
             db.commit()
 
-            with patch("app.services.wechat_compliance.get_official_compliance_engine", side_effect=AssertionError("Unexpected automatic check")) as checker:
+            with patch("app.services.wechat_compliance.run_compliance_check", side_effect=AssertionError("Unexpected automatic check")) as checker:
                 recovered = recover_expired_agent_runs(db)
             checker.assert_not_called()
             run = db.get(AgentRun, run_id)

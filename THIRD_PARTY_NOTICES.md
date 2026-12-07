@@ -6,17 +6,20 @@ This product includes the WeChat official article-structure specification and
 browser verification bundle in `_third_party/verify-article-structure-spec`
 from <https://github.com/wechatjs/verify-article-structure-spec>.
 
-- Fixed upstream commit: `4a3daa63774df71683f41587b4f0b8009e9cb33f`
-- Browser checker package: `verify-article-structure` v0.2.28
+- Fixed upstream commit: `5d0902c5b4c208a4f08c05deeeccf22082447847`
+- Browser checker package: `verify-article-structure` v0.2.31
 - License: MIT; the upstream license is retained in the vendored directory.
-- The bundled `mp-darkmode` v1.2.3-alpha.6 dependency is MIT licensed; its
+- The bundled `mp-darkmode` v2.0.0-alpha.4 dependency is MIT licensed; its
   retained license notice is `MP_DARKMODE_LICENSE` in that directory. The
   editor's isolated Dark Mode preview separately uses v1.2.3-alpha.1 because
   the newer package requires Node.js 23.11+, above this project's build target.
 
-The application runs this fixed browser bundle through Python Playwright; it
-does not execute the upstream Node.js CLI in production. See the vendored
-`UPSTREAM.md` for the bundle hash and reproduction details.
+The application runs this fixed browser bundle inside an isolated sandboxed
+iframe in the user's browser when an editor client is online, and falls back to
+a pure-Python static rule subset when running offline in the background; it
+does not launch Playwright/Chromium or execute the upstream Node.js CLI on the
+server in production. See the vendored `UPSTREAM.md` for the bundle hash and
+reproduction details.
 
 ## gzh-design-skill
 

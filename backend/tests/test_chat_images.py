@@ -105,6 +105,8 @@ class ChatImageContentTests(unittest.TestCase):
             self.assertEqual(content[2]["type"], image_type)
             self.assertIn("@图片2 attachment_id=image-1", content[1]["text"])
             self.assertIn("import_chat_image", content[0]["text"])
+            self.assertIn("import_chat_images", content[0]["text"])
+            self.assertIn("每批最多 8 张", content[0]["text"])
             self.assertIn('filename="reference.png"', content[0]["text"])
             self.assertIn('url="/api/documents/42/chat-images/image-1/content"', content[0]["text"])
             self.assertIn("attachment_id=library", content[0]["text"])

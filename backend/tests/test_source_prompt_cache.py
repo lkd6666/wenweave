@@ -389,7 +389,7 @@ class SourcePromptCacheTests(unittest.TestCase):
             "源码缓存", source, tool_protocol="v2", loaded_tool_groups=["images"])
         fixed, state = factory({})
         hot = [SystemMessage(content=fixed), HumanMessage(content=state), resume[1], *resume[-6:]]
-        required = sum(agent._provider_message_tokens(item, 1.6) for item in hot)
+        required = sum(agent._provider_message_tokens(item, agent.PROVIDER_TOKEN_ESTIMATE_SAFETY_MULTIPLIER) for item in hot)
         compactor = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(content=json.dumps({
             field: "保留已完成修改" if field == "completed" else "" for field in agent._RUNTIME_SUMMARY_FIELDS}))))
         chat_model = model([{"tool": ("read_file", {"path": "/article.html"})}, {"text": "完成"}])

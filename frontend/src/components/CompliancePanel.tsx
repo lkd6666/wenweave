@@ -11,14 +11,14 @@ interface CompliancePanelProps {
   onCheck?: () => void
 }
 
-function ViolationGroup({ violation }: { violation: ComplianceViolation }) {
+function ViolationGroup({ violation, isStatic }: { violation: ComplianceViolation; isStatic: boolean }) {
   return (
     <div className="compliance-diagnostics">
       {violation.message && <Text>{violation.message}</Text>}
       {violation.items.map((item, index) => (
         <div className="compliance-diagnostic" key={`${violation.key}-${item.paragraphIndex}-${index}`}>
           <div>
-            <Tag color="red">官方违规</Tag>
+            <Tag color="red">{isStatic ? '静态违规' : '官方违规'}</Tag>
             <Text strong>{violation.key}</Text>
             {item.paragraphIndex !== null && item.paragraphIndex !== undefined && (
               <Text type="secondary">段落 {item.paragraphIndex}</Text>
@@ -57,42 +57,78 @@ export default function CompliancePanel({ report, loading, checkDisabled, onChec
     )
   }
 
-  const officialUnavailable = !report.engine.available || report.isValid === null
+  const isStaticMode = report.engine.mode === 'static'
+  const skippedRules = Array.isArray(report.engine.skippedRules) ? report.engine.skippedRules : []
   const officialInvalid = report.isValid === false || report.violations.length > 0
+  const staticPartialPass = isStaticMode && report.engine.available && !officialInvalid && report.isValid === null
+  const officialUnavailable = !report.engine.available || (!isStaticMode && report.isValid === null)
   const gzhStrict = report.gzhStrict
   const strictInvalid = Boolean(gzhStrict?.hasError)
   const strictWarning = Boolean(gzhStrict?.hasWarning)
   const status = officialUnavailable
     ? { type: 'warning' as const, icon: ExclamationCircleOutlined, text: '官方规则未验证' }
     : officialInvalid || strictInvalid
-      ? { type: 'error' as const, icon: CloseCircleOutlined, text: officialInvalid ? '存在官方规则违规' : '主题严格检查未通过' }
-      : strictWarning
-        ? { type: 'warning' as const, icon: WarningOutlined, text: '官方检查通过，主题存在警告' }
-        : { type: 'success' as const, icon: CheckCircleOutlined, text: '官方微信合规检测通过' }
+      ? {
+          type: 'error' as const,
+          icon: CloseCircleOutlined,
+          text: officialInvalid
+            ? (isStaticMode ? '存在静态规则违规（渲染规则待复核）' : '存在官方规则违规')
+            : '主题严格检查未通过',
+        }
+      : staticPartialPass
+        ? { type: 'warning' as const, icon: WarningOutlined, text: '静态检测未发现问题（渲染规则待浏览器复核）' }
+        : strictWarning
+          ? { type: 'warning' as const, icon: WarningOutlined, text: '官方检查通过，主题存在警告' }
+          : { type: 'success' as const, icon: CheckCircleOutlined, text: '官方微信合规检测通过' }
   const StatusIcon = status.icon
+  const modeLabel = isStaticMode ? '服务端静态层（离线降级）' : '本地浏览器沙箱（全量）'
 
   const items = [
     {
       key: 'official',
       label: (
         <span>
-          官方规则结果{' '}
+          {isStaticMode ? '静态规则结果 ' : '官方规则结果 '}
           {officialUnavailable ? <Tag color="orange">未验证</Tag>
             : officialInvalid ? <Badge count={report.violations.length} size="small" />
-              : <Tag color="green">通过</Tag>}
+              : staticPartialPass ? <Tag color="gold">仅静态</Tag>
+                : <Tag color="green">通过</Tag>}
         </span>
       ),
       children: officialUnavailable ? (
         <Alert type="warning" showIcon message={report.engine.detail || '官方引擎当前不可用，本文尚未完成验证。'} />
       ) : report.violations.length ? (
-        <Collapse
-          size="small"
-          items={report.violations.map((violation) => ({
-            key: violation.key,
-            label: `${violation.key}（${violation.items.length} 处）`,
-            children: <ViolationGroup violation={violation} />,
-          }))}
-        />
+        <div className="compliance-diagnostics">
+          {isStaticMode && (
+            <Alert
+              type="info"
+              showIcon
+              message="本次为后台离线静态层检测；点击上方“重新检测”可在当前浏览器沙箱执行完整官方规则。"
+            />
+          )}
+          <Collapse
+            size="small"
+            items={report.violations.map((violation) => ({
+              key: violation.key,
+              label: `${violation.key}（${violation.items.length} 处）`,
+              children: <ViolationGroup violation={violation} isStatic={isStaticMode} />,
+            }))}
+          />
+        </div>
+      ) : staticPartialPass ? (
+        <div className="compliance-diagnostics">
+          <Alert
+            type="warning"
+            showIcon
+            message={
+              report.engine.detail
+              || '静态层未发现违规，但依赖真实渲染的规则尚未验证；点击上方“重新检测”可在当前浏览器执行全量检测。'
+            }
+          />
+          {skippedRules.length > 0 && (
+            <Text type="secondary">待浏览器复核规则：{skippedRules.join('、')}</Text>
+          )}
+        </div>
       ) : (
         <Text type="secondary">官方引擎未发现违规</Text>
       ),
@@ -103,9 +139,13 @@ export default function CompliancePanel({ report, loading, checkDisabled, onChec
       children: (
         <div className="compliance-diagnostics">
           <Text>微信官方 verify-article-structure-spec v{report.engine.version}</Text>
+          <Text type="secondary">执行模式：{modeLabel}</Text>
           <Text type="secondary">固定 commit：{report.engine.commit}</Text>
           <Text type="secondary">{report.engine.repository}</Text>
           <Text type="secondary">状态：{report.engine.available ? '可用' : '不可用'}</Text>
+          {skippedRules.length > 0 && (
+            <Text type="secondary">已跳过规则：{skippedRules.join('、')}</Text>
+          )}
           {report.engine.detail && <Text type="secondary">详情：{report.engine.detail}</Text>}
           {report.warnMsgs.map((warning, index) => <Alert key={`${warning}-${index}`} type="warning" showIcon message={warning} />)}
         </div>
@@ -141,11 +181,15 @@ export default function CompliancePanel({ report, loading, checkDisabled, onChec
           disabled={checkDisabled}
           onClick={onCheck}
         >
-          {loading ? '正在检测' : '重新检测'}
+          {loading ? '正在检测' : isStaticMode ? '运行完整检测' : '重新检测'}
         </Button>
       </div>
       <Alert type={status.type} showIcon icon={<StatusIcon />} title={status.text} style={{ marginBottom: 12 }} />
-      <Collapse size="small" defaultActiveKey={officialUnavailable || officialInvalid ? ['official'] : []} items={items} />
+      <Collapse
+        size="small"
+        defaultActiveKey={officialUnavailable || officialInvalid || staticPartialPass ? ['official'] : []}
+        items={items}
+      />
     </div>
   )
 }

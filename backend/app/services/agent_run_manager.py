@@ -11,11 +11,12 @@ import json
 import logging
 import os
 import socket
+import threading
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from time import monotonic
-from typing import Any, AsyncIterator, Iterable
+from typing import Any, AsyncIterator, Callable, Iterable
 from uuid import uuid4
 
 from sqlalchemy.exc import IntegrityError
@@ -110,11 +111,16 @@ class LiveAgentRun:
     started: bool = False
     cancel_requested: bool = False
     last_event_at: float = field(default_factory=monotonic)
+    active_subscribers: int = 0
+    last_subscriber_disconnected_at: float | None = None
+    subscriber_counts_by_user: dict[int, int] = field(default_factory=dict)
+    last_disconnected_by_user: dict[int, float] = field(default_factory=dict)
 
 
 class AgentRunManager:
     def __init__(self) -> None:
         self._runs: dict[str, LiveAgentRun] = {}
+        self._presence_lock = threading.Lock()
         self.worker_id = WORKER_ID
         self.lease_seconds = max(5, int(settings.CHAT_AGENT_RUN_LEASE_SECONDS))
         self.local_event_limit = max(8, int(settings.CHAT_AGENT_RUN_LOCAL_EVENT_LIMIT))
@@ -543,6 +549,54 @@ class AgentRunManager:
             run.last_event_at = monotonic()
             run.condition.notify_all()
 
+    def _register_subscriber(self, run: LiveAgentRun, user_id: int | None) -> None:
+        with self._presence_lock:
+            run.active_subscribers += 1
+            if user_id is not None:
+                uid = int(user_id)
+                run.subscriber_counts_by_user[uid] = run.subscriber_counts_by_user.get(uid, 0) + 1
+
+    def _unregister_subscriber(self, run: LiveAgentRun, user_id: int | None) -> None:
+        now = monotonic()
+        with self._presence_lock:
+            run.active_subscribers = max(0, run.active_subscribers - 1)
+            if run.active_subscribers == 0:
+                run.last_subscriber_disconnected_at = now
+            if user_id is not None:
+                uid = int(user_id)
+                remaining = max(0, run.subscriber_counts_by_user.get(uid, 0) - 1)
+                if remaining == 0:
+                    run.subscriber_counts_by_user.pop(uid, None)
+                    run.last_disconnected_by_user[uid] = now
+                else:
+                    run.subscriber_counts_by_user[uid] = remaining
+
+    def subscriber_presence(self, run_id: str, *, user_id: int | None = None) -> tuple[int, float | None]:
+        """Thread-safe snapshot of active local SSE subscribers for a run."""
+        run = self._runs.get(run_id)
+        if run is None:
+            return 0, None
+        now = monotonic()
+        with self._presence_lock:
+            if user_id is None:
+                count = run.active_subscribers
+                disconnected_at = run.last_subscriber_disconnected_at
+            else:
+                uid = int(user_id)
+                count = run.subscriber_counts_by_user.get(uid, 0)
+                disconnected_at = run.last_disconnected_by_user.get(uid)
+        elapsed = max(0.0, now - disconnected_at) if disconnected_at is not None else None
+        return count, elapsed
+
+    async def publish_transient(self, run_id: str, event: str, data: dict[str, Any]) -> bool:
+        """Push an ephemeral event to live local SSE subscribers without persisting it."""
+        run = self._runs.get(run_id)
+        if run is None:
+            return False
+        await self._notify_realtime(run, event, data)
+        with self._presence_lock:
+            return run.active_subscribers > 0
+
     async def publish(self, run_id: str, event: str, data: dict[str, Any], *, force: bool = False) -> None:
         run = self._runs.get(run_id)
         if run is None and not force:
@@ -740,90 +794,117 @@ class AgentRunManager:
             local_cursor = events[-1].local_id
         return events, local_cursor
 
-    async def events_after(self, run_id: str, after: int) -> AsyncIterator[RunEvent]:
+    async def events_after(
+        self,
+        run_id: str,
+        after: int,
+        *,
+        subscriber_user_id: int | None = None,
+        initial_transient_events: Callable[[], Iterable[tuple[str, dict[str, Any]]]] | None = None,
+    ) -> AsyncIterator[RunEvent]:
         """Replay durable events and immediately forward local token fragments."""
         cursor = max(0, after)
         last_heartbeat = monotonic()
         initial_run = self._runs.get(run_id)
+        tracked_run: LiveAgentRun | None = None
+        if initial_run is not None:
+            tracked_run = initial_run
+            self._register_subscriber(tracked_run, subscriber_user_id)
         local_cursor = 0
         needs_durable_read = True
-        if initial_run is not None:
-            # Flush the pre-subscription prefix before allowing newer fragments
-            # to coalesce with it. Publishers cannot split notification/queueing
-            # across this boundary.
-            async with initial_run.publication_lock:
-                await self.flush(run_id)
-                async with initial_run.condition:
-                    local_cursor = initial_run.next_local_event_id - 1
-        while True:
-            run = self._runs.get(run_id)
-            pending: list[RunEvent] = []
-            status: str | None = run.status if run is not None else None
-            if run is not None and not needs_durable_read:
-                pending, has_gap = await self._local_durable_events_after(run, cursor)
-                needs_durable_read = has_gap
-            if run is None or needs_durable_read:
-                try:
-                    pending, status = await asyncio.to_thread(self._load_events, run_id, cursor)
-                    needs_durable_read = False
-                except Exception:  # noqa: BLE001 - retry polling instead of dropping an active stream on a transient DB error.
-                    logger.exception("agent_run_event_poll_failed run=%s", run_id)
-                    pending, status = [], None
-            for item in pending:
-                cursor = item.sequence
-                local_cursor = max(local_cursor, item.local_id)
-                yield item
-            if pending:
-                # A terminal run may have more than one database page. Drain
-                # the ledger before closing or waiting for new live output.
-                needs_durable_read = (
-                    len(pending) >= EVENT_PAGE_SIZE
-                    or status in TERMINAL_STATUSES | WAITING_STATUSES
-                )
-                continue
-            if status in TERMINAL_STATUSES | WAITING_STATUSES:
-                return
-            if run is not None:
-                # A DB replay can observe a batch just before its cache update.
-                # Wait for that update before choosing the remaining fragments.
-                async with run.flush_lock:
-                    async with run.condition:
-                        if run.durable_sequence > cursor:
-                            continue
-                        local_cursor = max(local_cursor, run.committed_local_id)
-                realtime, next_local_cursor = await self._local_events_after(run, local_cursor)
-                if realtime and realtime[0].local_id > local_cursor + 1:
-                    # A slow subscriber lost fragments from the bounded cache.
-                    # Recover the full prefix from durable storage in order.
-                    async with run.publication_lock:
-                        await self.flush(run_id)
-                        async with run.condition:
-                            local_cursor = run.next_local_event_id - 1
-                    needs_durable_read = True
-                    continue
-                local_cursor = next_local_cursor
-                for item in realtime:
+        try:
+            if initial_run is not None:
+                # Flush the pre-subscription prefix before allowing newer fragments
+                # to coalesce with it. Publishers cannot split notification/queueing
+                # across this boundary.
+                async with initial_run.publication_lock:
+                    await self.flush(run_id)
+                    async with initial_run.condition:
+                        local_cursor = initial_run.next_local_event_id - 1
+            if initial_transient_events is not None:
+                for event_name, event_data in initial_transient_events():
+                    yield RunEvent(
+                        sequence=0,
+                        event=event_name,
+                        data={**event_data, "_transient": True},
+                    )
+            while True:
+                run = self._runs.get(run_id)
+                if run is not None and run is not tracked_run:
+                    if tracked_run is not None:
+                        self._unregister_subscriber(tracked_run, subscriber_user_id)
+                    tracked_run = run
+                    self._register_subscriber(tracked_run, subscriber_user_id)
+                pending: list[RunEvent] = []
+                status: str | None = run.status if run is not None else None
+                if run is not None and not needs_durable_read:
+                    pending, has_gap = await self._local_durable_events_after(run, cursor)
+                    needs_durable_read = has_gap
+                if run is None or needs_durable_read:
+                    try:
+                        pending, status = await asyncio.to_thread(self._load_events, run_id, cursor)
+                        needs_durable_read = False
+                    except Exception:  # noqa: BLE001 - retry polling instead of dropping an active stream on a transient DB error.
+                        logger.exception("agent_run_event_poll_failed run=%s", run_id)
+                        pending, status = [], None
+                for item in pending:
+                    cursor = item.sequence
+                    local_cursor = max(local_cursor, item.local_id)
                     yield item
-                if realtime:
+                if pending:
+                    # A terminal run may have more than one database page. Drain
+                    # the ledger before closing or waiting for new live output.
+                    needs_durable_read = (
+                        len(pending) >= EVENT_PAGE_SIZE
+                        or status in TERMINAL_STATUSES | WAITING_STATUSES
+                    )
                     continue
-            now = monotonic()
-            if now - last_heartbeat >= HEARTBEAT_INTERVAL_SECONDS:
-                yield RunEvent(sequence=0, event="heartbeat", data={"status": status or "unknown", "idle_seconds": 0})
-                last_heartbeat = now
-            run = self._runs.get(run_id)
-            if run is not None:
-                try:
-                    async with run.condition:
-                        # Recheck under the same lock used by the publisher so
-                        # a token emitted between the prior read and wait is
-                        # never delayed until the polling timeout.
-                        if any(item.local_id > local_cursor for item in run.events):
-                            continue
-                        await asyncio.wait_for(run.condition.wait(), timeout=EVENT_POLL_INTERVAL_SECONDS)
-                except TimeoutError:
-                    pass
-            else:
-                await asyncio.sleep(EVENT_POLL_INTERVAL_SECONDS)
+                if status in TERMINAL_STATUSES | WAITING_STATUSES:
+                    return
+                if run is not None:
+                    # A DB replay can observe a batch just before its cache update.
+                    # Wait for that update before choosing the remaining fragments.
+                    async with run.flush_lock:
+                        async with run.condition:
+                            if run.durable_sequence > cursor:
+                                continue
+                            local_cursor = max(local_cursor, run.committed_local_id)
+                    realtime, next_local_cursor = await self._local_events_after(run, local_cursor)
+                    if realtime and realtime[0].local_id > local_cursor + 1:
+                        # A slow subscriber lost fragments from the bounded cache.
+                        # Recover the full prefix from durable storage in order.
+                        async with run.publication_lock:
+                            await self.flush(run_id)
+                            async with run.condition:
+                                local_cursor = run.next_local_event_id - 1
+                        needs_durable_read = True
+                        continue
+                    local_cursor = next_local_cursor
+                    for item in realtime:
+                        yield item
+                    if realtime:
+                        continue
+                now = monotonic()
+                if now - last_heartbeat >= HEARTBEAT_INTERVAL_SECONDS:
+                    yield RunEvent(sequence=0, event="heartbeat", data={"status": status or "unknown", "idle_seconds": 0})
+                    last_heartbeat = now
+                run = self._runs.get(run_id)
+                if run is not None:
+                    try:
+                        async with run.condition:
+                            # Recheck under the same lock used by the publisher so
+                            # a token emitted between the prior read and wait is
+                            # never delayed until the polling timeout.
+                            if any(item.local_id > local_cursor for item in run.events):
+                                continue
+                            await asyncio.wait_for(run.condition.wait(), timeout=EVENT_POLL_INTERVAL_SECONDS)
+                    except TimeoutError:
+                        pass
+                else:
+                    await asyncio.sleep(EVENT_POLL_INTERVAL_SECONDS)
+        finally:
+            if tracked_run is not None:
+                self._unregister_subscriber(tracked_run, subscriber_user_id)
 
 
 agent_run_manager = AgentRunManager()

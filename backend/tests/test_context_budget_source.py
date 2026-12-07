@@ -107,7 +107,7 @@ class SourceContextBudgetTests(unittest.TestCase):
             content = user_message_content(self.db, "继续局部排版", attachments, provider_type="openai_responses",
                                            include_images=True, image_limit=stats["image_loading"]["current_inline_count"])
         expected = (builder._provider_text_tokens(fixed) + builder._provider_text_tokens(state)
-                    + agent._provider_message_tokens(HumanMessage(content=content), 1.6))
+                    + agent._provider_message_tokens(HumanMessage(content=content), 1.0))
         self.assertEqual(stats["used_tokens"], expected)
         self.assertEqual(sum(stats["breakdown"].values()), expected)
         self.assertEqual(stats["breakdown"]["image_inputs"], 1024)
@@ -119,7 +119,7 @@ class SourceContextBudgetTests(unittest.TestCase):
         self.assertEqual(stats["input_limit_tokens"], 90_000)
         self.assertEqual(stats["usable_tokens"], 90_000)
         self.assertEqual(stats["active_context_threshold_tokens"], 45_000)
-        self.assertEqual(stats["token_estimate_multiplier"], 1.6)
+        self.assertEqual(stats["token_estimate_multiplier"], 1.0)
         self.assertEqual(stats["model_id"], self.configuration.id)
         self.assertEqual(agent._effective_run_input_budget(45_000, 2000), 43_000)
         measured = _merge_runtime_context_stats(stats, {"state": "measured", "used_tokens": 0, "cached_input_tokens": 0})

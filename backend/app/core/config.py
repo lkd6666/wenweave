@@ -83,20 +83,13 @@ class Settings(BaseSettings):
     # 模型已结束 token 输出后的消息转换和图收尾不应无限等待。
     CHAT_AGENT_TURN_FINALIZATION_TIMEOUT_SECONDS: float = 30.0
     CHAT_AGENT_MODEL_MESSAGE_CONVERSION_TIMEOUT_SECONDS: float = 30.0
-    # The official WeChat checker uses a single, lazy Playwright Chromium
-    # worker. Rule execution keeps this limit; a cold launch has a separate
-    # startup budget. Queue delays can still yield an "unverified" report.
-    WECHAT_COMPLIANCE_CHECK_TIMEOUT_SECONDS: float = Field(default=20.0, gt=0)
-    WECHAT_COMPLIANCE_BROWSER_STARTUP_TIMEOUT_SECONDS: float = Field(default=40.0, gt=0)
-    # Leave empty to use Playwright's managed Chromium. Set this when a
-    # deployment installs Chromium through its operating-system package manager.
-    WECHAT_COMPLIANCE_BROWSER_EXECUTABLE_PATH: str = ""
-    # Release the expensive Chromium child after a quiet period. The next
-    # verification recreates it lazily; queued/running checks keep it alive.
-    WECHAT_COMPLIANCE_BROWSER_IDLE_SECONDS: int = Field(default=10, ge=10)
-    WECHAT_COMPLIANCE_DRIVER_IDLE_SECONDS: int = Field(default=120, ge=10)
-    # Deprecated compatibility alias for deployments that already configured
-    # the earlier single idle limit. New deployments use the two limits above.
+    # WeChat compliance runs the full vendored official browser bundle inside
+    # the user's own browser when connected via SSE, and falls back to a
+    # pure-Python static rule subset when no client is online (no server-side
+    # Chromium/Playwright). Legacy WECHAT_COMPLIANCE_BROWSER_* variables are
+    # safely ignored via extra="ignore".
+    WECHAT_COMPLIANCE_CLIENT_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0)
+    WECHAT_COMPLIANCE_CLIENT_RECONNECT_GRACE_SECONDS: float = Field(default=1.5, ge=0)
     CHAT_AGENT_MODEL_STREAM_IDLE_TIMEOUT_SECONDS: float = 300.0
     # 向 OpenAI Chat Completions 兼容服务请求流式 token 用量（stream_options.include_usage）。
     # 官方 API 与主流兼容厂商都支持，用量真实值比估算更适合作压缩判据；

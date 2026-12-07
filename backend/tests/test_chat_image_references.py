@@ -33,7 +33,7 @@ from app.schemas.chat_images import ChatImageLibraryReference, ChatImageLibraryB
 from app.services import local_uploads
 from app.services.chat_images import chat_attachment_url, create_attachment, delete_attachment_object, image_content_blocks, read_attachment_bytes, user_message_content
 from app.services.chat_agent import HtmlEditSession, _provider_message_tokens, run_agent_loop
-from app.services.document_images import store_tracked_document_image
+from app.services.document_images import delete_tracked_document_image, store_tracked_document_image
 from app.services.image_library import create_library_asset, get_or_create_settings
 from app.services.tool_output_store import ToolOutputStore
 
@@ -43,6 +43,7 @@ PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4
 
 class AttachmentToolModel(BaseChatModel):
     requests: list[dict] = []
+    import_tool: str = "import_chat_image"
     patch_request: dict | None = None
     calls: int = 0
 
@@ -60,12 +61,18 @@ class AttachmentToolModel(BaseChatModel):
         index = self.calls
         self.calls += 1
         if index < len(self.requests):
-            name, args = "import_chat_image", self.requests[index]
+            name, args = self.import_tool, self.requests[index]
         elif index == len(self.requests) and self.patch_request:
-            imported = next(message for message in reversed(messages) if isinstance(message, ToolMessage) and message.name == "import_chat_image")
-            url = json.loads(imported.content)["url"]
+            imported = next(message for message in reversed(messages) if isinstance(message, ToolMessage) and message.name == self.import_tool)
+            result = json.loads(imported.content)
             name = "apply_html_patch"
-            args = json.loads(json.dumps(self.patch_request).replace("IMPORTED_URL", url))
+            args_json = json.dumps(self.patch_request)
+            if self.import_tool == "import_chat_images":
+                for position, item in enumerate(result["items"]):
+                    args_json = args_json.replace(f"IMPORTED_URL_{position}", item["url"])
+            else:
+                args_json = args_json.replace("IMPORTED_URL", result["url"])
+            args = json.loads(args_json)
         else:
             yield ChatGenerationChunk(message=AIMessageChunk(content="图片已处理"))
             return
@@ -327,13 +334,14 @@ class ImageLibraryChatReferenceTests(unittest.TestCase):
 
     def _run_tools(self, model, edit_session, chat_session, **kwargs):
         store = ToolOutputStore(document_id=self.document.id, session_id=chat_session.id, run_id="attachment-import-test")
+        tool_protocol = kwargs.pop("tool_protocol", "v1")
 
         async def go():
             return [event async for event in run_agent_loop(
                 model, "attachment-test", edit_session.html, "用@图片1替换正文图片", edit_session.document_map(),
                 None, [], session=edit_session, tool_output_store=store, actor_user_id=self.owner.id,
                 **kwargs,
-             tool_protocol="v1")]
+             tool_protocol=tool_protocol)]
 
         with patch("app.services.chat_agent.SessionLocal", self.factory), patch("app.services.tool_output_store.SessionLocal", self.factory):
             return asyncio.run(go())
@@ -600,6 +608,212 @@ class ImageLibraryChatReferenceTests(unittest.TestCase):
         self.assertNotIn("毕业照占位", edit_session.html)
         self.assertIn("<p>Body</p>", edit_session.html)
         self.assertFalse(any(event["event"] == "tool_result" and event["data"]["name"] == "import_chat_image" for event in events))
+
+    def _private_attachments(self, count):
+        attachments = [create_attachment(self.db, document_id=self.document.id, uploader_id=self.owner.id,
+            data=PNG, filename=f"海报-{index}.png") for index in range(count)]
+        chat_session = self._bind_attachment(attachments[0])
+        for attachment in attachments[1:]:
+            attachment.message_id = attachments[0].message_id
+        self.db.commit()
+        return attachments, chat_session
+
+    def _batch_results(self, events):
+        return [event["data"] for event in events
+            if event["event"] == "tool_result" and event["data"]["name"] == "import_chat_images"]
+
+    def test_agent_saves_four_posters_in_one_call_and_replaces_them_without_changing_layout(self):
+        attachments, chat_session = self._private_attachments(4)
+        edit_session = HtmlEditSession('<section><h1>班级</h1><figure>' + ''.join(
+            f'<img src="old-{index}.png">' for index in range(4)) + '<figcaption>保留图注</figcaption></figure><p>保留正文</p></section>')
+        figure = next(item for item in edit_session.search("保留图注")["results"] if item["tag"] == "figure")
+        read = edit_session.read_blocks([figure["block_id"]])
+        block = read["blocks"][0]
+        model = AttachmentToolModel(import_tool="import_chat_images", requests=[{"attachment_ids": [item.id for item in attachments]}],
+            patch_request={"revision": read["revision"], "operations": [{"block_id": block["block_id"],
+                "expected_hash": block["expected_hash"], "mode": "replace_inner",
+                "html": ''.join(f'<img src="IMPORTED_URL_{index}">' for index in range(4)) + '<figcaption>保留图注</figcaption>'}]})
+        events = self._run_tools(model, edit_session, chat_session)
+        results = self._batch_results(events)
+        self.assertEqual(len(results), 1)
+        result = results[0]["activity"]["details"]
+        self.assertEqual((result["saved_count"], result["failed_count"], result["max_batch_size"]), (4, 0, 8))
+        self.assertEqual([item["attachment_id"] for item in result["items"]], [item.id for item in attachments])
+        self.assertEqual(self.db.query(ImageLibraryAsset).count(), 4)
+        for item in result["items"]:
+            self.assertIn(item["url"], edit_session.html)
+            self.assertEqual((item["width"], item["height"]), (1, 1))
+        self.assertNotIn('old-', edit_session.html)
+        self.assertIn('<h1>班级</h1>', edit_session.html)
+        self.assertIn('<figcaption>保留图注</figcaption>', edit_session.html)
+        self.assertIn('<p>保留正文</p>', edit_session.html)
+        # Deleting a private chat upload must not delete the saved article pixels.
+        for attachment in attachments:
+            delete_attachment_object(self.db, attachment)
+        for item in result["items"]:
+            self.assertEqual(read_attachment_bytes(self.db, self.db.get(ImageLibraryAsset, item["asset_id"])), PNG)
+
+    def test_batch_limit_is_enforced_in_schema_and_execution_before_any_storage(self):
+        from app.services.chat_agent import _build_editor_graph
+        model = AttachmentToolModel()
+        with patch.object(AttachmentToolModel, "bind_tools", return_value=model) as bind:
+            _build_editor_graph(model, HtmlEditSession('<p>正文</p>'))
+        tools = bind.call_args.args[0]
+        batch = next(item for item in tools if item.name == "import_chat_images")
+        schema = batch.args_schema.model_json_schema()["properties"]["attachment_ids"]
+        self.assertEqual((schema["minItems"], schema["maxItems"]), (1, 8))
+        with patch("app.services.chat_agent.read_attachment_bytes", side_effect=AssertionError("no IO")), \
+                patch("app.services.document_images.store_tracked_document_image", side_effect=AssertionError("no storage")):
+            for ids in ([], ["a"] * 9, [""], [" "]):
+                with self.subTest(ids=ids):
+                    self.assertFalse(json.loads(batch.func(ids))["ok"])
+            attachments, chat_session = self._private_attachments(1)
+            for ids in ([], [attachments[0].id] * 9):
+                model = ImagePageToolModel(tool_requests=[{"name": "import_chat_images", "args": {"attachment_ids": ids}}])
+                events = self._run_tools(model, HtmlEditSession('<p>正文</p>'), chat_session)
+                self.assertEqual(self._batch_results(events)[0]["activity"]["kind"], "error")
+        self.assertEqual(self.db.query(ImageLibraryAsset).count(), 0)
+
+    def test_batch_cancellation_keeps_committed_images_and_cleans_uncommitted_upload(self):
+        from app.services.chat_agent import _build_editor_graph
+        attachments, chat_session = self._private_attachments(3)
+        cancelled = False
+        edit_session = HtmlEditSession('<p>正文</p>', cancel_requested=lambda: cancelled)
+        model = AttachmentToolModel()
+        store = ToolOutputStore(document_id=self.document.id, session_id=chat_session.id, run_id="cancel-batch-test")
+        with patch.object(AttachmentToolModel, "bind_tools", return_value=model) as bind:
+            _build_editor_graph(model, edit_session, tool_output_store=store, actor_user_id=self.owner.id)
+        batch = next(item for item in bind.call_args.args[0] if item.name == "import_chat_images")
+        stored_objects = []
+
+        def store_then_cancel(*args, **kwargs):
+            nonlocal cancelled
+            stored = store_tracked_document_image(*args, **kwargs)
+            stored_objects.append(stored)
+            if len(stored_objects) == 2:
+                cancelled = True
+            return stored
+
+        with patch("app.services.chat_agent.SessionLocal", self.factory), \
+                patch("app.services.chat_agent.read_attachment_bytes", wraps=read_attachment_bytes) as read, \
+                patch("app.services.document_images.store_tracked_document_image", side_effect=store_then_cancel), \
+                patch("app.services.document_images.delete_tracked_document_image", wraps=delete_tracked_document_image) as delete:
+            result = json.loads(batch.invoke({"attachment_ids": [item.id for item in attachments]}))
+        self.assertTrue(result["partial"])
+        self.assertEqual((result["saved_count"], result["failed_count"]), (1, 2))
+        self.assertEqual(result["items"][0]["attachment_id"], attachments[0].id)
+        self.assertEqual(read.call_count, 2)
+        self.assertEqual(self.db.query(ImageLibraryAsset).count(), 1)
+        delete.assert_called_once()
+        self.assertTrue(local_uploads.local_path(stored_objects[0].object_key).exists())
+        self.assertFalse(local_uploads.local_path(stored_objects[1].object_key).exists())
+
+    def test_overlapping_single_and_batch_calls_share_the_upload_cache(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from app.services.chat_agent import _build_editor_graph
+        attachments, chat_session = self._private_attachments(2)
+        model = AttachmentToolModel()
+        store = ToolOutputStore(document_id=self.document.id, session_id=chat_session.id, run_id="overlap-batch-test")
+        with patch.object(AttachmentToolModel, "bind_tools", return_value=model) as bind:
+            _build_editor_graph(model, HtmlEditSession('<p>正文</p>'), tool_output_store=store, actor_user_id=self.owner.id)
+        tools = {item.name: item for item in bind.call_args.args[0]}
+        with patch("app.services.chat_agent.SessionLocal", self.factory), \
+                patch("app.services.chat_agent.read_attachment_bytes", wraps=read_attachment_bytes) as read, \
+                ThreadPoolExecutor(max_workers=2) as executor:
+            batch = executor.submit(tools["import_chat_images"].invoke, {"attachment_ids": [item.id for item in attachments]})
+            single = executor.submit(tools["import_chat_image"].invoke, {"attachment_id": attachments[0].id})
+            batch_result, single_result = json.loads(batch.result()), json.loads(single.result())
+        self.assertTrue(batch_result["ok"])
+        self.assertTrue(single_result["ok"])
+        self.assertEqual(read.call_count, 2)
+        self.assertEqual(self.db.query(ImageLibraryAsset).count(), 2)
+        self.assertEqual(batch_result["items"][0]["asset_id"], single_result["asset_id"])
+
+    def test_batch_accepts_eight_and_deduplicates_with_single_tool_shared_cache(self):
+        attachments, chat_session = self._private_attachments(8)
+        ids = [item.id for item in reversed(attachments)]
+        model = ImagePageToolModel(tool_requests=[
+            {"name": "import_chat_images", "args": {"attachment_ids": ids}},
+            {"name": "import_chat_image", "args": {"attachment_id": ids[0]}},
+            {"name": "import_chat_images", "args": {"attachment_ids": [ids[1], ids[0], ids[1]]}},
+        ])
+        with patch("app.services.chat_agent.read_attachment_bytes", wraps=read_attachment_bytes) as read:
+            events = self._run_tools(model, HtmlEditSession('<p>正文</p>'), chat_session)
+        results = [item["activity"]["details"] for item in self._batch_results(events)]
+        self.assertEqual([item["attachment_id"] for item in results[0]["items"]], ids)
+        self.assertEqual([item["attachment_id"] for item in results[1]["items"]], ids[:2][::-1])
+        self.assertEqual((results[1]["requested_count"], results[1]["saved_count"], results[1]["deduplicated_count"]), (3, 2, 1))
+        self.assertEqual(read.call_count, 8)
+        self.assertEqual(self.db.query(ImageLibraryAsset).count(), 8)
+        self.assertEqual(results[1]["items"][0]["asset_id"], results[0]["items"][1]["asset_id"])
+
+    def test_batch_reuses_existing_library_urls_without_copying_pixels(self):
+        attachments, chat_session = self._page_attachments(4)
+        model = AttachmentToolModel(import_tool="import_chat_images", requests=[{"attachment_ids": [item.id for item in attachments]}])
+        with patch("app.services.chat_agent.read_attachment_bytes", side_effect=AssertionError("must reuse")), \
+                patch("app.services.document_images.store_tracked_document_image", side_effect=AssertionError("no upload")):
+            events = self._run_tools(model, HtmlEditSession('<p>正文</p>'), chat_session)
+        result = self._batch_results(events)[0]["activity"]["details"]
+        self.assertEqual(result["saved_count"], 4)
+        self.assertEqual(len({item["asset_id"] for item in result["items"]}), 1)
+
+    def test_batch_reports_invalid_scope_per_item_and_keeps_successful_pictures(self):
+        attachments, chat_session = self._private_attachments(3)
+        chat_session.context_start_message_id = attachments[0].message_id
+        self._bind_attachment(attachments[1], session=chat_session, superseded=True)
+        self._bind_attachment(attachments[2], session=chat_session)
+        other = create_attachment(self.db, document_id=self.document.id, uploader_id=self.owner.id, data=PNG, filename="other.png")
+        self._bind_attachment(other)
+        unbound = create_attachment(self.db, document_id=self.document.id, uploader_id=self.owner.id, data=PNG, filename="unbound.png")
+        self.db.commit()
+        ids = [item.id for item in [attachments[0], attachments[2], other, attachments[1], unbound]]
+        model = AttachmentToolModel(import_tool="import_chat_images", requests=[{"attachment_ids": ids}])
+        edit_session = HtmlEditSession('<p>正文</p>')
+        result = self._batch_results(self._run_tools(model, edit_session, chat_session))[0]
+        self.assertEqual(result["activity"]["kind"], "error")
+        details = result["activity"]["details"]
+        self.assertTrue(details["partial"])
+        self.assertFalse(details["ok"])
+        self.assertEqual((details["saved_count"], details["failed_count"]), (1, 4))
+        self.assertEqual([item["attachment_id"] for item in details["items"]], [attachments[2].id])
+        self.assertEqual({item["attachment_id"] for item in details["errors"]}, set(ids) - {attachments[2].id})
+        self.assertEqual(self.db.query(ImageLibraryAsset).count(), 1)
+        self.assertEqual(edit_session.html, '<p>正文</p>')
+
+    def test_batch_cleans_failed_storage_and_only_retries_failed_items(self):
+        import app.services.image_library as library
+        attachments, chat_session = self._private_attachments(3)
+        original_create = library.create_library_asset
+        failures = [attachments[1].filename]
+
+        def create(*args, **kwargs):
+            if failures and kwargs['name'] == failures[0]:
+                failures.pop()
+                raise RuntimeError('temporary storage failure')
+            return original_create(*args, **kwargs)
+
+        model = AttachmentToolModel(import_tool="import_chat_images", requests=[
+            {"attachment_ids": [item.id for item in attachments]}, {"attachment_ids": [attachments[1].id]},
+        ])
+        with patch("app.services.image_library.create_library_asset", side_effect=create), \
+                patch("app.services.document_images.delete_tracked_document_image", wraps=delete_tracked_document_image) as delete:
+            events = self._run_tools(model, HtmlEditSession('<p>正文</p>'), chat_session)
+        first, retried = [item["activity"]["details"] for item in self._batch_results(events)]
+        self.assertEqual((first["saved_count"], first["failed_count"]), (2, 1))
+        self.assertEqual(retried["saved_count"], 1)
+        self.assertTrue(retried["ok"])
+        delete.assert_called_once()
+        self.assertFalse(local_uploads.local_path(delete.call_args.args[1].object_key).exists())
+        self.assertEqual(self.db.query(ImageLibraryAsset).count(), 3)
+
+    def test_batch_is_available_in_the_source_protocol_images_group(self):
+        attachments, chat_session = self._private_attachments(2)
+        model = ImagePageToolModel(tool_requests=[
+            {"name": "enable_tool_groups", "args": {"groups": ["images"]}},
+            {"name": "import_chat_images", "args": {"attachment_ids": [item.id for item in attachments]}},
+        ])
+        events = self._run_tools(model, HtmlEditSession('<p>正文</p>'), chat_session, tool_protocol="v2")
+        self.assertEqual(self._batch_results(events)[0]["activity"]["details"]["saved_count"], 2)
 
     def test_agent_materializes_private_pasted_attachment_only_once(self):
         attachment = create_attachment(self.db, document_id=self.document.id, uploader_id=self.owner.id, data=PNG, filename="pasted.png")

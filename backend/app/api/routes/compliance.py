@@ -10,5 +10,12 @@ router = APIRouter(prefix="/api/compliance", tags=["compliance"])
 
 @router.post("/check", response_model=ComplianceReportRead)
 def check_compliance(payload: ComplianceCheckRequest, current_user: User = Depends(get_current_user)) -> dict:
-    report = run_compliance_check(payload.html)
+    """Run the server-side static compliance subset without launching a browser.
+
+    Online editor sessions execute the full official browser bundle directly
+    inside an isolated sandboxed iframe; this endpoint serves only as a
+    lightweight static fallback.
+    """
+    del current_user
+    report = run_compliance_check(payload.html, reason="已调用服务端静态合规检测接口")
     return report.to_dict()

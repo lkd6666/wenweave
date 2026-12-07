@@ -1294,7 +1294,7 @@ class AgentEventTimeoutTests(unittest.IsolatedAsyncioTestCase):
             patch.object(chat_module, "CANCEL_GRACE_SECONDS", 0),
             patch.object(chat_module, "SessionLocal", return_value=session),
             patch.object(chat_module, "agent_run_manager", manager),
-            patch("app.services.wechat_compliance.get_official_compliance_engine", side_effect=AssertionError("Unexpected automatic check")),
+            patch("app.services.wechat_compliance.run_compliance_check", side_effect=AssertionError("Unexpected automatic check")),
             patch.object(manager, "publish"),
             patch.object(manager, "mark_terminal", side_effect=mark_terminal),
         ):
@@ -1375,7 +1375,7 @@ class AgentEventTimeoutTests(unittest.IsolatedAsyncioTestCase):
             patch.object(chat_module, "CANCEL_GRACE_SECONDS", 0),
             patch.object(chat_module, "SessionLocal", return_value=session),
             patch.object(chat_module, "agent_run_manager", manager),
-            patch("app.services.wechat_compliance.get_official_compliance_engine", side_effect=AssertionError("Unexpected automatic check")),
+            patch("app.services.wechat_compliance.run_compliance_check", side_effect=AssertionError("Unexpected automatic check")),
             patch("app.services.agent_checkpoints.touch_document"),
             patch("app.services.agent_checkpoints.create_document_version"),
             patch.object(manager, "publish"),
@@ -1455,7 +1455,7 @@ class AgentEventTimeoutTests(unittest.IsolatedAsyncioTestCase):
             patch.object(chat_module, "CANCEL_GRACE_SECONDS", 0),
             patch.object(chat_module, "SessionLocal", return_value=session),
             patch.object(chat_module, "agent_run_manager", manager),
-            patch("app.services.wechat_compliance.get_official_compliance_engine", side_effect=AssertionError("Unexpected automatic check")),
+            patch("app.services.wechat_compliance.run_compliance_check", side_effect=AssertionError("Unexpected automatic check")),
             patch("app.services.agent_checkpoints.create_document_version") as create_version,
             patch.object(manager, "publish"),
             patch.object(manager, "mark_terminal", side_effect=mark_terminal),
@@ -1546,7 +1546,7 @@ class AgentEventTimeoutTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("app.services.agent_checkpoints.touch_document"),
             patch("app.services.agent_checkpoints.create_document_version"),
-            patch("app.services.wechat_compliance.get_official_compliance_engine", side_effect=AssertionError("Unexpected automatic check")),
+            patch("app.services.wechat_compliance.run_compliance_check", side_effect=AssertionError("Unexpected automatic check")),
         ):
             recovered = bootstrap_module.recover_interrupted_agent_runs(session)
 

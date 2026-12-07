@@ -26,6 +26,7 @@ const state = vi.hoisted(() => ({
   code: null as ComponentProps<typeof CodeViewer> | null,
   resource: null as ComponentProps<typeof TemplateLibraryPanel> | null,
   insertTemplate: vi.fn(() => true),
+  flushPreviewChange: vi.fn(),
   navigate: vi.fn(),
 }))
 vi.mock('react-router', () => ({
@@ -39,7 +40,7 @@ vi.mock('../components/PreviewFrame', async () => {
     state.preview = props
     useImperativeHandle(ref, () => ({
       insertTemplateHtml: state.insertTemplate,
-      flushPendingChange: () => {},
+      flushPendingChange: state.flushPreviewChange,
     }))
     return null
   }) }
@@ -53,7 +54,9 @@ vi.mock('../components/SourceDocumentModal', () => ({ default: () => null }))
 vi.mock('../components/ThemeGalleryModal', () => ({ default: () => null }))
 vi.mock('../components/LayoutImitationModal', () => ({ default: () => null }))
 vi.mock('../components/WeChatDraftModal', () => ({ default: () => null }))
-vi.mock('../components/DocumentShareModal', () => ({ default: () => null }))
+vi.mock('../components/DocumentShareModal', () => ({
+  default: ({ documentId }: { documentId: number }) => <div data-share-document={documentId} />,
+}))
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -101,6 +104,7 @@ describe('editor connection ownership', () => {
     state.code = null
     state.resource = null
     state.insertTemplate.mockClear()
+    state.flushPreviewChange.mockReset()
     vi.spyOn(documentsApi, 'get').mockImplementation(async (id) => documentDetail(id))
     vi.spyOn(documentsApi, 'update').mockImplementation(async (id) => documentDetail(id))
     vi.spyOn(chatModule.chatApi, 'listSessions').mockImplementation(async (id) => [chatSession(id)])
@@ -172,6 +176,74 @@ describe('editor connection ownership', () => {
     await act(async () => staleChange('<p>stale formatting</p>'))
     expect(state.preview!.html).toBe('<p>Document 2</p>')
     expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('saves pending canvas input before opening the share modal', async () => {
+    const firstHtml = '<p>Draft A</p>'
+    const latestHtml = '<p>Latest manual edit</p>'
+    const firstSave = deferred<Awaited<ReturnType<typeof documentsApi.patchContent>>>()
+    const patch = vi.spyOn(documentsApi, 'patchContent')
+      .mockReturnValueOnce(firstSave.promise)
+      .mockResolvedValueOnce({ html: latestHtml, localized_count: 0 })
+    await renderDocument()
+    state.flushPreviewChange.mockImplementationOnce(() => state.preview!.onHtmlChange(firstHtml))
+
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="分享只读预览"]')!.click())
+    await vi.waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
+    expect(container.querySelector('[data-share-document]')).toBeNull()
+    state.flushPreviewChange.mockImplementationOnce(() => state.preview!.onHtmlChange(latestHtml))
+
+    await act(async () => firstSave.resolve({ html: firstHtml, localized_count: 0 }))
+    await vi.waitFor(() => expect(container.querySelector('[data-share-document="1"]')).not.toBeNull())
+    expect(patch).toHaveBeenCalledTimes(2)
+    expect(patch.mock.calls[1]![1].replacement).toBe('Latest manual edit')
+    expect(state.preview?.html).toBe(latestHtml)
+  })
+
+  it('keeps sharing closed after a failed save and preserves the canvas edit', async () => {
+    const editedHtml = '<p>Unsaved manual edit</p>'
+    const notifyError = vi.spyOn(message, 'error').mockImplementation(vi.fn())
+    const patch = vi.spyOn(documentsApi, 'patchContent')
+      .mockRejectedValueOnce(new ApiError(409, '文档已被其他修改更新，请刷新后再保存'))
+      .mockResolvedValueOnce({ html: editedHtml, localized_count: 0 })
+    await renderDocument()
+    state.flushPreviewChange.mockImplementationOnce(() => state.preview!.onHtmlChange(editedHtml))
+    const shareButton = container.querySelector<HTMLButtonElement>('button[aria-label="分享只读预览"]')!
+
+    await act(async () => shareButton.click())
+    await vi.waitFor(() => expect(notifyError).toHaveBeenCalledWith('文档已被其他修改更新，请刷新后再保存'))
+    expect(container.querySelector('[data-share-document]')).toBeNull()
+    expect(state.preview?.html).toBe(editedHtml)
+
+    await act(async () => shareButton.click())
+    await vi.waitFor(() => expect(container.querySelector('[data-share-document="1"]')).not.toBeNull())
+    expect(patch).toHaveBeenCalledTimes(2)
+  })
+
+  it('auto-saves a newer edit when its timer expires during a save', async () => {
+    const firstHtml = '<p>Draft A</p>'
+    const latestHtml = '<p>Latest manual edit</p>'
+    const firstSave = deferred<Awaited<ReturnType<typeof documentsApi.patchContent>>>()
+    const patch = vi.spyOn(documentsApi, 'patchContent')
+      .mockReturnValueOnce(firstSave.promise)
+      .mockResolvedValueOnce({ html: latestHtml, localized_count: 0 })
+    await renderDocument()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await act(async () => state.preview!.onHtmlChange(firstHtml))
+      await act(async () => vi.advanceTimersByTimeAsync(5000))
+      await vi.waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
+      await act(async () => state.preview!.onHtmlChange(latestHtml))
+      await act(async () => vi.advanceTimersByTimeAsync(5000))
+      expect(patch).toHaveBeenCalledTimes(1)
+
+      await act(async () => firstSave.resolve({ html: firstHtml, localized_count: 0 }))
+      await vi.waitFor(() => expect(patch).toHaveBeenCalledTimes(2))
+      expect(patch.mock.calls[1]![1].replacement).toBe('Latest manual edit')
+      expect(state.preview?.html).toBe(latestHtml)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('shows saved structure errors before sync and clears them after a repair', async () => {

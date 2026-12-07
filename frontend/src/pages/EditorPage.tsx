@@ -31,6 +31,7 @@ import type { ChatTextAttachment } from '../types'
 import type { AIModelItem, AssistantTurnBlock, ChatContextStats, ChatImageAttachment, ChatMessageItem, ChatSessionItem, ChatUserQuestion, ComplianceReport, GzhThemeProposal, LayoutReferenceImitationStrength, LayoutReferencePreview, PreviewImageTarget, ReasoningTrace, SelectedElementContext, TemplateItem, ToolActivity, ToolExecution, VisibilitySettings, WeChatAvailableAccount } from '../types'
 import { sanitizeSelectedElement, sanitizeSelectedElements } from '../utils/selectedElements'
 import { prepareWeChatBodyImage } from '../utils/wechatBodyImage'
+import { executeDelegatedComplianceCheck, runBrowserComplianceCheck } from '../utils/wechatCompliance'
 import { clearChatComposerDraft, clearChatComposerDraftForRequest, readChatComposerDraft, writeChatComposerDraft } from '../utils/chatComposerDraft'
 import { orderMessageTemplates, restoreComposerTemplates } from '../utils/templateReferences'
 import { canAdvanceQueuedChat, moveQueuedChatItem, updateQueuedChatContent } from '../utils/chatQueue'
@@ -163,8 +164,9 @@ export function getComplianceButtonStatus(
 ): ComplianceButtonStatus {
   if (loading) return 'checking'
   if (!report) return 'unknown'
-  if (!report.engine.available || report.isValid === null) return 'warning'
+  if (!report.engine.available) return 'warning'
   if (report.isValid === false || report.violations.length > 0 || report.gzhStrict?.hasError) return 'error'
+  if (report.isValid === null) return 'warning'
   if (report.gzhStrict?.hasWarning) return 'warning'
   return 'success'
 }
@@ -193,16 +195,20 @@ export function latestComplianceReportFromTools(
   return null
 }
 
-function getComplianceButtonLabel(status: ComplianceButtonStatus): string {
+function getComplianceButtonLabel(status: ComplianceButtonStatus, report?: ComplianceReport | null): string {
   switch (status) {
     case 'checking':
       return '正在检测合规性'
     case 'success':
       return '官方合规检测通过'
     case 'warning':
-      return '官方合规检测未验证或存在警告'
+      return report?.engine.mode === 'static' && report.engine.available
+        ? '仅完成静态合规检测，点击可运行完整检测'
+        : '官方合规检测未验证或存在警告'
     case 'error':
-      return '存在官方合规违规'
+      return report?.engine.mode === 'static'
+        ? '存在静态合规违规（渲染规则待复核）'
+        : '存在官方合规违规'
     default:
       return '尚未运行官方合规检测'
   }
@@ -841,7 +847,15 @@ export default function EditorPage() {
     const sourceDocumentId = documentIdRef.current
     setComplianceLoading(true)
     try {
-      const report = await complianceApi.check(snapshot)
+      let report: ComplianceReport
+      try {
+        const outcome = await runBrowserComplianceCheck(snapshot)
+        report = outcome.report
+      } catch {
+        // Fall back to the lightweight server-side static check if the local
+        // sandboxed iframe cannot run in this browser environment.
+        report = await complianceApi.check(snapshot)
+      }
       if (draftHtmlRef.current !== snapshot || documentIdRef.current !== sourceDocumentId) {
         message.info('内容已变化，本次检测结果已失效')
         return
@@ -1117,15 +1131,13 @@ export default function EditorPage() {
       })
     }
 
-    // 同一文档同一时刻仅保存一笔。显式保存和发送前保存会继续写入最新草稿；
-    // 自动保存只落当前快照，后续输入交给新的空闲计时器处理。
+    // 同一文档同一时刻仅保存一笔。自动保存若遇到正在保存的请求，
+    // 等待它完成后重新取草稿，避免吞掉后续编辑的保存计时器。
     while (true) {
       if (!ownsDocument() || documentEditingLockedRef.current) return null
       const inFlight = saveRequestRef.current
       if (inFlight) {
-        const saved = await inFlight
-        if (saved === null) return null
-        if (!saveLatest) return saved
+        if (await inFlight === null) return null
         continue
       }
 
@@ -1151,6 +1163,8 @@ export default function EditorPage() {
           const result = await documentsApi.patchContent(docId, patch)
           const savedHtml = result.html
           if (!ownsDocument()) return null
+          // 保存期间的最后一次输入可能还在画布的防抖队列里。
+          previewFrameRef.current?.flushPendingChange()
           const previousValidation = savedHtmlValidationRef.current
           savedHtmlValidationRef.current = { html: savedHtml, report: result.html_validation ?? null }
           if (result.html_validation?.valid === false) {
@@ -1450,6 +1464,16 @@ export default function EditorPage() {
     if (documentEditingLockedRef.current) return
     previewFrameRef.current?.flushPendingChange()
     await persistDraftHtml(true)
+  }
+
+  const handleOpenDocumentShare = async () => {
+    if (!ownsRenderedDocument()) return
+    if (!documentEditingLockedRef.current) {
+      previewFrameRef.current?.flushPendingChange()
+      if (await persistDraftHtml() === null || !ownsRenderedDocument()) return
+    }
+    setMobileActionsDrawerOpen(false)
+    setDocumentShareOpen(true)
   }
 
   const handleSaveTitle = async () => {
@@ -2001,6 +2025,7 @@ export default function EditorPage() {
       let outageStartedAt: number | null = null
       let pendingTransientContent = ''
       let pendingTransientReasoning = ''
+      const handledComplianceRequests = new Set<string>()
       while (!completed) {
         try {
           const connectedAt = performance.now()
@@ -2039,7 +2064,7 @@ export default function EditorPage() {
           if (!nextText) continue
           evt.data = { ...evt.data, text: nextText }
         }
-        const freshProgress = received.eventAgeMs < 10_000 && ['text_delta', 'reasoning_delta', 'tool_call', 'tool_result'].includes(evt.event)
+        const freshProgress = received.eventAgeMs < 10_000 && ['text_delta', 'reasoning_delta', 'tool_call', 'tool_result', 'compliance_check_request'].includes(evt.event)
         const healthyConnection = evt.event === 'heartbeat' && performance.now() - connectedAt >= 10_000
         if (freshProgress || healthyConnection) { reconnectAttempts = 0; outageStartedAt = null }
         setStreamNotice((current) => current?.operationId === 'stream-reconnect' ? null : current)
@@ -2157,6 +2182,23 @@ export default function EditorPage() {
             applyExternalHtml(latestHtml)
             setPreviewRevision((value) => value + 1)
             invalidateCompliance()
+          }
+        } else if (evt.event === 'compliance_check_request') {
+          const requestId = typeof evt.data.request_id === 'string' ? evt.data.request_id : ''
+          if (requestId && !handledComplianceRequests.has(requestId)) {
+            handledComplianceRequests.add(requestId)
+            void executeDelegatedComplianceCheck(
+              evt.data,
+              {
+                fetchPendingHtml: (targetDocId, targetRunId, targetRequestId, sig) => (
+                  complianceApi.fetchPendingCheckHtml(targetDocId, targetRunId, targetRequestId, sig)
+                ),
+                submitResult: (targetDocId, targetRunId, targetRequestId, payload) => (
+                  complianceApi.submitPendingCheckResult(targetDocId, targetRunId, targetRequestId, payload)
+                ),
+              },
+              controller.signal,
+            )
           }
         } else if (evt.event === 'user_question') {
           // A retry after an accepted answer can replay the original question
@@ -3405,7 +3447,7 @@ export default function EditorPage() {
   }
 
   const complianceButtonStatus = getComplianceButtonStatus(compliance, complianceLoading)
-  const complianceButtonLabel = getComplianceButtonLabel(complianceButtonStatus)
+  const complianceButtonLabel = getComplianceButtonLabel(complianceButtonStatus, compliance)
   const selectCenterView = (nextView: CenterView) => {
     // Keep CodeMirror alive after its first use so switching back does not
     // recreate the language state and reparse the whole document.
@@ -3654,8 +3696,9 @@ export default function EditorPage() {
               <Button
                 aria-label="分享只读预览"
                 icon={<LinkOutlined />}
-                disabled={saving}
-                onClick={() => setDocumentShareOpen(true)}
+                loading={saving}
+                disabled={localizingArticleImages}
+                onClick={() => void handleOpenDocumentShare()}
               />
             </Tooltip>
             {hasSourceFile && (
@@ -4036,11 +4079,9 @@ export default function EditorPage() {
             </Button>
             <Button
               icon={<LinkOutlined />}
-              disabled={saving}
-              onClick={() => {
-                setMobileActionsDrawerOpen(false)
-                setDocumentShareOpen(true)
-              }}
+              loading={saving}
+              disabled={localizingArticleImages}
+              onClick={() => void handleOpenDocumentShare()}
             >
               分享预览
             </Button>

@@ -119,17 +119,15 @@ cd /opt/yibanpaiban/backend
 sudo -H -u yibanpaiban python3 -m venv venv
 sudo -H -u yibanpaiban ./venv/bin/pip install --upgrade pip
 sudo -H -u yibanpaiban ./venv/bin/pip install -r requirements.txt
-sudo ./venv/bin/python -m playwright install-deps chromium
-sudo -H -u yibanpaiban ./venv/bin/python -m playwright install --only-shell chromium
 sudo -H -u yibanpaiban ./venv/bin/python -c "import secrets; print(secrets.token_urlsafe(48))"
 sudo -H -u yibanpaiban ./venv/bin/python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
 将最后两个命令的输出分别填入 `.env` 的 `SECRET_KEY` 与 `ENCRYPTION_KEY`，再继续创建 systemd 服务。
 
-官方微信合规检测由 Python Playwright 启动 Chromium headless shell，不需要 Node.js。浏览器必须使用运行 systemd 服务的同一用户安装；`sudo -H` 确保它进入该用户的缓存目录，而不是误装到 `/root/.cache/ms-playwright`。每次升级或重装 Python 依赖后都要重新执行 shell 安装命令并重启服务，以保持浏览器 revision 与 Playwright 版本一致。不要把 Playwright 缓存中的 `chromium-*/chrome-linux64/chrome` 写入 `WECHAT_COMPLIANCE_BROWSER_EXECUTABLE_PATH`；若此前按旧说明写入过，请将该项留空。浏览器按需启动并复用，最后一次检测完成且队列为空 10 秒后释放 Chromium，较小的 Playwright 驱动保留至 120 秒；可分别用 `WECHAT_COMPLIANCE_BROWSER_IDLE_SECONDS` 和 `WECHAT_COMPLIANCE_DRIVER_IDLE_SECONDS` 调整。已有部署若在 `backend/.env` 中设置了浏览器空闲时间 `120`，需改为 `10` 才能降低检测后的常驻内存。浏览器安装失败时文章会显示“未验证”，但编辑、保存和公众号草稿同步不会被阻断。若运维已通过系统包安装 Chromium，可在 `backend/.env` 设置 `WECHAT_COMPLIANCE_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium`（按实际路径替换），无需再下载 Playwright 管理的浏览器。
+官方微信合规检测无需在服务器安装 Playwright、Chromium 或 Node.js：用户在线编辑时（手动检测与 Agent 经 SSE 委托），官方规则包在用户浏览器隔离沙箱中按需加载并执行全量规则；用户离线纯后台运行时，后端自动执行纯 Python 静态层规则（不启动浏览器），待用户回到编辑器后再按需运行完整检测。
 
-冷启动有独立的 `WECHAT_COMPLIANCE_BROWSER_STARTUP_TIMEOUT_SECONDS=40` 秒预算，启动成功后的规则执行仍按 `WECHAT_COMPLIANCE_CHECK_TIMEOUT_SECONDS=20` 秒限制。合规检测由模型主动调用或用户手动触发，任务完成、取消、失败和恢复时均不自动检测。
+在线委托默认超时为 `WECHAT_COMPLIANCE_CLIENT_TIMEOUT_SECONDS=15` 秒，SSE 断线重连宽限期为 `WECHAT_COMPLIANCE_CLIENT_RECONNECT_GRACE_SECONDS=1.5` 秒（已有 `.env` 中残留的旧 `WECHAT_COMPLIANCE_BROWSER_*` 变量会被安全忽略）。合规检测由模型主动调用或用户手动触发，任务完成、取消、失败和恢复时均不自动检测，也不会阻止编辑、保存或公众号草稿同步。
 
 创建 `/etc/systemd/system/yibanpaiban.service`：
 

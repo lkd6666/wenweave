@@ -55,6 +55,15 @@ from app.models.document_version import DocumentVersionSource
 from app.models.template_library import TemplateLibraryItem
 from app.models.user import User, UserRole
 from app.models.user_group import user_group_members
+from app.schemas.compliance import (
+    ComplianceClientSubmitRequest,
+    ComplianceClientSubmitResponse,
+)
+from app.services.wechat_compliance import (
+    client_compliance_broker,
+    run_compliance_check,
+    run_delegated_compliance_check,
+)
 from app.services.article_typography import get_or_create_typography_settings, typography_settings_payload
 from app.models.model_call_record import ModelCallRecord, ModelCallSource
 from app.models.operation_log import OperationLogStatus
@@ -3746,6 +3755,65 @@ async def cancel_chat_run(
     return _run_read(run)
 
 
+@router.get("/{document_id}/chat-runs/{run_id}/compliance-checks/{request_id}")
+def get_pending_compliance_check_html(
+    document_id: int,
+    run_id: str,
+    request_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Serve the exact snapshot HTML for an SSE-delegated browser compliance check."""
+    _get_accessible_document(db, document_id, current_user)
+    pending = client_compliance_broker.get_request(
+        request_id,
+        run_id=run_id,
+        document_id=document_id,
+        user_id=current_user.id,
+    )
+    if pending is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="合规检测请求不存在或已过期")
+    return Response(
+        content=pending.html,
+        media_type="text/html; charset=utf-8",
+        headers={
+            "Cache-Control": "no-store, private",
+            "X-Compliance-Html-Sha256": pending.html_sha256,
+        },
+    )
+
+
+@router.post(
+    "/{document_id}/chat-runs/{run_id}/compliance-checks/{request_id}",
+    response_model=ComplianceClientSubmitResponse,
+)
+def submit_pending_compliance_check_result(
+    document_id: int,
+    run_id: str,
+    request_id: str,
+    payload: ComplianceClientSubmitRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ComplianceClientSubmitResponse:
+    """Accept an isolated browser compliance report for a live Agent run."""
+    _get_accessible_document(db, document_id, current_user)
+    accepted, reason = client_compliance_broker.submit_result(
+        request_id,
+        run_id=run_id,
+        document_id=document_id,
+        user_id=current_user.id,
+        html_sha256=payload.html_sha256,
+        available=payload.available,
+        raw_result=payload.raw_result,
+        detail=payload.detail,
+        engine_version=payload.engine_version,
+        engine_commit=payload.engine_commit,
+    )
+    if reason == "forbidden_or_mismatch":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="只有发起本轮排版的用户可以提交检测结果")
+    return ComplianceClientSubmitResponse(accepted=accepted, reason=reason)
+
+
 @router.get("/{document_id}/chat-runs/{run_id}/events")
 async def stream_chat_run_events(
     document_id: int,
@@ -3770,7 +3838,20 @@ async def stream_chat_run_events(
         document = db.get(Document, document_id)
 
     async def event_generator():
-        async for item in agent_run_manager.events_after(run_id, after):
+        async for item in agent_run_manager.events_after(
+            run_id,
+            after,
+            subscriber_user_id=current_user.id,
+            initial_transient_events=lambda: [
+                ("compliance_check_request", payload)
+                for payload in client_compliance_broker.active_request_payloads_for_run(
+                    run_id,
+                    user_id=current_user.id,
+                )
+            ],
+        ):
+            if item.event == "compliance_check_request" and run.user_id != current_user.id:
+                continue
             if item.event == "user_question" and not await asyncio.to_thread(
                 _is_current_waiting_question_event,
                 run_id,
@@ -4520,6 +4601,31 @@ async def _execute_agent_run(
                 run.checkpoint_html = next_html
                 run.checkpoint_document_html = next_html
 
+        run_event_loop = asyncio.get_running_loop()
+
+        def run_session_compliance_check(snapshot_html: str) -> dict:
+            runtime_settings = get_settings()
+
+            def publish_compliance_request(payload: dict) -> bool:
+                future = asyncio.run_coroutine_threadsafe(
+                    agent_run_manager.publish_transient(run_id, "compliance_check_request", payload),
+                    run_event_loop,
+                )
+                return bool(future.result(timeout=2.0))
+
+            return run_delegated_compliance_check(
+                snapshot_html,
+                run_id=run_id,
+                document_id=document_id,
+                user_id=user_id,
+                get_subscriber_presence=lambda: agent_run_manager.subscriber_presence(run_id, user_id=user_id),
+                publish_request=publish_compliance_request,
+                timeout_seconds=runtime_settings.WECHAT_COMPLIANCE_CLIENT_TIMEOUT_SECONDS,
+                reconnect_grace_seconds=runtime_settings.WECHAT_COMPLIANCE_CLIENT_RECONNECT_GRACE_SECONDS,
+                cancel_requested=lambda: agent_run_manager.is_cancel_requested(run_id),
+                static_checker=lambda source, reason: run_compliance_check(source, reason=reason),
+            ).to_dict()
+
         edit_session = HtmlEditSession(
             current_html,
             stream_model.tool_result_max_tokens,
@@ -4527,6 +4633,7 @@ async def _execute_agent_run(
             document_write_guard=guard_document_write,
             cancel_requested=lambda: agent_run_manager.is_cancel_requested(run_id),
             candidate_validator=validate_gzh_theme_candidate if theme_application else None,
+            compliance_checker=run_session_compliance_check,
         )
         # History reads happen after potentially long model calls. Give them
         # isolated sessions so a stale stream connection cannot fail the run.
@@ -5129,6 +5236,7 @@ async def _execute_agent_run(
         await agent_run_manager.mark_terminal(run_id, terminal_data["run_status"])
         logger.warning("agent_trace run=%s failure_terminal_marked status=%s", run_id, terminal_data["run_status"])
     finally:
+        client_compliance_broker.cancel_run(run_id)
         stream_db.close()
         log_process_memory(
             logger,

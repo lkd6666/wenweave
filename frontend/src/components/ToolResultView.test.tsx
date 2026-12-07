@@ -11,6 +11,22 @@ function tool(overrides: Partial<ToolExecution> = {}): ToolExecution {
 }
 
 describe('ToolResultView', () => {
+  it('shows batch save counts and errors beside the successful image gallery', () => {
+    const item = tool({ name: 'import_chat_images', activity: { kind: 'error', summary: '已保存 3 张会话附图，1 张失败', details: {
+      ok: false, partial: true, saved_count: 3, failed_count: 1, requested_count: 4, max_batch_size: 8,
+      items: [{ title: '成功海报', url: 'https://cdn.example/poster.png' }],
+      errors: [{ attachment_id: 'failed-poster', error: '附图已失效' }],
+    } } })
+    const html = renderToStaticMarkup(<ToolResultView tool={item} hasImageGallery />)
+    expect(html).toContain('已保存图片数')
+    expect(html).toContain('失败图片数')
+    expect(html).toContain('附图已失效')
+    expect(html).toContain('附图编号')
+    expect(html).toContain('failed-poster')
+    expect(html).not.toContain('成功海报')
+    expect(html).not.toContain('saved_count')
+  })
+
   it('renders source range metadata separately from literal HTML', () => {
     const item = tool({ name: 'read_file', model_input: { state: 'available', content: JSON.stringify({
       path: '/article.html', revision: 'hidden-revision', start: 12, end: 38, start_line: 2, end_line: 3,

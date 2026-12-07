@@ -1,6 +1,6 @@
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class ComplianceCheckRequest(BaseModel):
@@ -13,6 +13,8 @@ class ComplianceEngineRead(BaseModel):
     repository: str
     available: bool
     detail: str
+    mode: Literal["browser", "static"] | None = None
+    skippedRules: list[str] = Field(default_factory=list)
 
 
 class ComplianceViolationItemRead(BaseModel):
@@ -34,3 +36,17 @@ class ComplianceReportRead(BaseModel):
     violations: list[ComplianceViolationRead]
     warnMsgs: list[str]
     gzhStrict: dict[str, Any] | None = None
+
+
+class ComplianceClientSubmitRequest(BaseModel):
+    html_sha256: str = Field(..., min_length=16, max_length=128)
+    available: bool = True
+    detail: str = Field(default="", max_length=500)
+    engine_version: str = Field(default="", max_length=64)
+    engine_commit: str = Field(default="", max_length=64)
+    raw_result: dict[str, Any] | None = None
+
+
+class ComplianceClientSubmitResponse(BaseModel):
+    accepted: bool
+    reason: str = ""

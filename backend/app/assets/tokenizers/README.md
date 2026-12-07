@@ -12,8 +12,8 @@ the source of actual input, output and cache accounting.
 Each worker verifies and loads the table once during startup. Counting is
 offline and independent of `TIKTOKEN_CACHE_DIR`. Missing or corrupt tables
 fall back to character estimation and emit a diagnostic; the next worker
-startup retries loading. Runtime estimates keep the existing 1.6 safety
-multiplier, image allowance and tool-schema budgeting.
+startup retries loading. Runtime estimates use the raw local BPE count
+(1.0x multiplier), alongside image allowance and tool-schema budgeting.
 
 Include this directory when packaging the backend. No extra configuration or
 post-deployment download is required. `.gitattributes` disables line-ending

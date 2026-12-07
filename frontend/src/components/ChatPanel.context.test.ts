@@ -247,6 +247,30 @@ describe('tool image previews', () => {
       activity: { kind: 'image_application', summary: '封面已更新', details: { url: 'javascript:alert(1)' } },
     }))).toEqual([])
   })
+
+  it('shows batch attachment previews in returned order and preserves successes when some images fail', () => {
+    const batch = tool({ name: 'import_chat_images', activity: { kind: 'error', summary: '已保存 2 张会话附图，1 张失败', details: {
+      partial: true, saved_count: 2, failed_count: 1,
+      items: [
+        { ok: true, attachment_id: 'poster-4', asset_id: 'asset-4', url: '/api/documents/local-images/poster4.png', title: '四班', width: 800, height: 1200 },
+        { ok: true, attachment_id: 'poster-1', asset_id: 'asset-1', url: 'https://cdn.example/poster1.png', title: '一班', width: 600, height: 900 },
+        { ok: false, url: 'https://cdn.example/failed.png' },
+        { ok: true, url: 'javascript:alert(1)' }, null,
+      ], errors: [{ attachment_id: 'poster-2', error: '附图已失效' }],
+    } } })
+    expect(toolLabel(batch)).toBe('批量保存会话附图')
+    expect(generatedImagePreviews(batch)).toMatchObject([
+      { id: 'chat-image-poster-4', url: '/api/documents/local-images/poster4.png', title: '四班', width: 800, height: 1200, engine: '会话附图' },
+      { id: 'chat-image-poster-1', url: 'https://cdn.example/poster1.png', title: '一班', width: 600, height: 900, engine: '会话附图' },
+    ])
+    expect(generatedImagePreviews(tool({ name: 'import_chat_images' }))).toEqual([])
+  })
+
+  it('identifies imported chat attachments as user images', () => {
+    expect(generatedImagePreviews(tool({ name: 'import_chat_image', activity: { kind: 'image_import', summary: '已保存', details: {
+      url: '/api/documents/local-images/photo.png', asset_id: 'photo',
+    } } }))).toMatchObject([{ engine: '会话附图' }])
+  })
 })
 
 describe('contextCompactionNotice', () => {

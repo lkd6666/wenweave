@@ -9,12 +9,13 @@ from sqlalchemy.orm import sessionmaker
 from starlette.requests import Request
 
 import app.models  # noqa: F401
-from app.api.routes import document_shares
+from app.api.routes import document_shares, documents
 from app.db.base import Base
 from app.models.document import Document
 from app.models.document_share import DocumentShare, DocumentShareVisit
 from app.models.document_visibility import VisibilityMode
 from app.models.user import User, UserRole
+from app.schemas.document import DocumentHtmlPatch
 from app.services.document_shares import (
     create_share,
     document_revision,
@@ -25,6 +26,7 @@ from app.services.document_shares import (
     token_hash,
     utcnow,
 )
+from app.services.document_versions import content_checksum, make_single_splice
 
 
 def make_request(
@@ -147,13 +149,26 @@ class DocumentShareTests(unittest.TestCase):
         self.assertEqual(visit.user_agent, "ShareTest/1.0")
         self.assertEqual(visit.referer, "https://example.test/")
 
-        self.document.current_html = "<p>AI 已更新</p>"
-        self.document.title = "更新后的文章"
-        self.db.commit()
-        revision = document_shares.get_public_document_share_revision(token, Response(), self.db)
+    def test_existing_link_serves_new_body_after_a_manual_content_patch(self) -> None:
+        _, token = self.make_share()
+        original = document_shares.get_public_document_share(token, make_request(), Response(), self.db)
+        updated_html = "<p>手动修改后的正文</p>"
+        prefix, suffix, replacement = make_single_splice(original.html, updated_html)
+        documents.patch_document_content(
+            self.document.id,
+            DocumentHtmlPatch(base_checksum=content_checksum(original.html), prefix_length=prefix,
+                              suffix_length=suffix, replacement=replacement),
+            self.owner,
+            self.db,
+        )
+
+        with self.Session() as reader_db:
+            revision = document_shares.get_public_document_share_revision(token, Response(), reader_db)
+            updated = document_shares.get_public_document_share(token, make_request(), Response(), reader_db)
         self.assertEqual(revision.expires_at.tzinfo, timezone.utc)
-        self.assertEqual(revision.revision, document_revision(self.document))
-        self.assertNotEqual(revision.revision, payload.revision)
+        self.assertNotEqual(revision.revision, original.revision)
+        self.assertEqual(updated.revision, revision.revision)
+        self.assertEqual(updated.html, updated_html)
 
     def test_public_reader_exposes_cover_and_refreshes_its_revision(self) -> None:
         share, token = self.make_share()

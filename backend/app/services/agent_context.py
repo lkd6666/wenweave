@@ -45,10 +45,10 @@ COMPACTION_MODEL_MAX_OUTPUT_TOKENS = 12_000
 # Fallback only when the actual schema cannot be serialized. Normal requests
 # count the bound schema, including lazily loaded source-tool groups.
 AGENT_TOOL_SCHEMA_RESERVE_TOKENS = 3_500
-# Provider tokenizers and message envelopes can differ from the shared o200k
-# text estimate. Keep the established conservative factor during preflight and
-# runtime compaction until matched provider requests justify recalibration.
-PROVIDER_TOKEN_ESTIMATE_SAFETY_MULTIPLIER = 1.60
+# Local counting uses the bundled o200k_base BPE table directly (1.0x), without
+# applying an artificial safety inflation factor. Provider-reported usage still
+# replaces the estimate once a model turn completes.
+PROVIDER_TOKEN_ESTIMATE_SAFETY_MULTIPLIER = 1.0
 MEMORY_ITEM_LIMIT = 12
 MEMORY_ITEM_MAX_CHARS = 360
 MEMORY_OBJECTIVE_MAX_CHARS = 900

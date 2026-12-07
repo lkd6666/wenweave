@@ -882,12 +882,27 @@ export interface ComplianceReport {
   gzhStrict?: GzhStrictReport | null
 }
 
+export type ComplianceEngineMode = 'browser' | 'static'
+
 export interface ComplianceEngineStatus {
   version: string
   commit: string
   repository: string
   available: boolean
   detail: string
+  mode?: ComplianceEngineMode | null
+  skippedRules?: string[]
+}
+
+export interface ComplianceCheckRequestEvent {
+  request_id: string
+  run_id: string
+  document_id: number
+  html_sha256: string
+  engine_version?: string
+  engine_commit?: string
+  timeout_ms: number
+  _transient?: boolean
 }
 
 export interface ComplianceViolation {

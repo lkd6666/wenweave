@@ -439,6 +439,8 @@ class HtmlEditSessionSafetyTests(unittest.TestCase):
 
         self.assertIn("若清单提供 article_url，直接复用该地址，不要再保存或导入", prompt)
         self.assertIn("只有没有 article_url 的附件才调用 import_chat_image", prompt)
+        self.assertIn("import_chat_images", prompt)
+        self.assertIn("每批最多 8 张", prompt)
         self.assertNotIn("用户要求用附图替换或插入正文图片时，调用 import_chat_image", prompt)
 
     def test_prompt_maps_attached_template_tokens_to_their_ordered_templates(self) -> None:

@@ -32,7 +32,7 @@ SOURCE_RULES = """## 源码编辑工作方式
 - 主题全文应用沿用已批准提案；读取 /theme/recipe.json 和 /theme/components.md 或所选组件文件，保留 leaf 契约与 section 容器。当前主题参考仅授权用户指定的局部调整。普通聊天不能绕过主题确认。
 - 每次写入自动返回一次 HTML 结构检查。缩进、颜色等简单样式改动无需强制浏览器检查；结构重组、主题应用、用户要求或存在兼容性疑点时，在最终写入传 check_wechat=true，或最后调用 check_compliance。主题应用还需 validate_gzh_html。旧报告在修改后失效，不能声称未经检测的版本已通过。
 - 核对或恢复原文时先 list_files(directory="/history")，按需读取历史源码；搜索多个文件或比较内容由你自主完成，历史文件不作为当前写入位置。
-- 普通源码任务只需核心工具。图片操作调用 enable_tool_groups(groups=["images"])，历史会话查询调用 groups=["history"]，主题管理调用 groups=["themes"]；加载工具不扩大用户授权。需要判断画面时使用实际图片查看工具，不凭文件名判断；已有稳定 article_url 直接复用。搜图结果采用前确认素材来源；调用搜图后最终提醒版权归原权利人、发布前确认授权。
+- 普通源码任务只需核心工具。图片操作调用 enable_tool_groups(groups=["images"])，历史会话查询调用 groups=["history"]，主题管理调用 groups=["themes"]；加载工具不扩大用户授权。需要判断画面时使用实际图片查看工具，不凭文件名判断；已有稳定 article_url 直接复用。没有 article_url 的多张附图优先用 import_chat_images 批量保存，每批最多 8 张，超出时分批；按 attachment_id 对应结果，只处理失败项，保留成功项。搜图结果采用前确认素材来源；调用搜图后最终提醒版权归原权利人、发布前确认授权。
 - 简单修改直接完成；复杂多步任务才使用 update_task_plan。正常完成后简短中文说明结果，不输出整篇 HTML 或工具参数。公式使用 $...$ 或 $$...$$。
 """
 

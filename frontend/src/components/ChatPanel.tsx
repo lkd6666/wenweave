@@ -150,6 +150,7 @@ const TOOL_LABELS: Record<string, string> = {
   view_chat_images_page: '分页查看附图',
   import_searched_image: '导入搜索图片',
   import_chat_image: '保存会话附图',
+  import_chat_images: '批量保存会话附图',
   apply_searched_cover: '设为搜索封面',
   generate_article_images: '生成文章配图',
   apply_generated_cover: '设为 AI 封面',
@@ -2775,7 +2776,7 @@ function toolVisualKind(name: string): ToolVisualKind {
   if (['get_document_map', 'read_blocks', 'read_gzh_theme', 'read_current_gzh_theme', 'get_layout_reference_map', 'read_layout_reference_blocks', 'read_wechat_compliance_spec', 'read_gzh_theme_generator', 'read_gzh_theme_recipe', 'read_gzh_theme_components', 'read_attached_templates', 'read_tool_output'].includes(name)) return 'read'
   if (['search_html', 'search_layout_reference'].includes(name)) return 'search'
   if (['list_history_versions', 'search_history_versions', 'search_history_version', 'compare_history_version', 'read_history_blocks', 'search_session_history', 'read_session_detail'].includes(name)) return 'history'
-  if (['inspect_current_images', 'inspect_history_images', 'search_article_images', 'view_article_images', 'view_chat_images_page', 'import_chat_image', 'import_searched_image', 'apply_searched_cover', 'generate_article_images', 'apply_generated_cover', 'edit_article_image', 'apply_edited_image', 'edit_article_cover', 'apply_edited_cover', 'transform_document_image'].includes(name)) return 'image'
+  if (['inspect_current_images', 'inspect_history_images', 'search_article_images', 'view_article_images', 'view_chat_images_page', 'import_chat_image', 'import_chat_images', 'import_searched_image', 'apply_searched_cover', 'generate_article_images', 'apply_generated_cover', 'edit_article_image', 'apply_edited_image', 'edit_article_cover', 'apply_edited_cover', 'transform_document_image'].includes(name)) return 'image'
   if (['apply_html_patch', 'replace_document', 'create_gzh_theme_draft', 'publish_gzh_theme'].includes(name)) return 'edit'
   if (name === 'check_compliance' || name === 'validate_gzh_html') return 'check'
   if (name === 'update_task_plan') return 'plan'
@@ -2971,6 +2972,24 @@ interface GeneratedImagePreview {
 }
 
 export function generatedImagePreviews(tool: ToolExecution): GeneratedImagePreview[] {
+  if (tool.name === 'import_chat_images') {
+    const items = tool.activity?.details?.items
+    if (!Array.isArray(items)) return []
+    return items.flatMap((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return []
+      const value = item as Record<string, unknown>
+      const url = typeof value.url === 'string' ? value.url.trim() : ''
+      if (value.ok !== true || !isSafeImagePreviewUrl(url)) return []
+      return [{
+        id: `chat-image-${String(value.attachment_id || value.asset_id || url)}`,
+        url, label: '已保存附图', title: typeof value.title === 'string' ? value.title : '',
+        engine: '会话附图',
+        width: typeof value.width === 'number' && value.width > 0 ? value.width : null,
+        height: typeof value.height === 'number' && value.height > 0 ? value.height : null,
+        sourcePageUrl: '', kind: 'applied' as const,
+      }]
+    })
+  }
   if (tool.activity?.kind === 'image_import' || tool.activity?.kind === 'image_application') {
     const details = tool.activity.details
     const url = typeof details?.url === 'string' ? details.url.trim() : ''
@@ -2980,7 +2999,7 @@ export function generatedImagePreviews(tool: ToolExecution): GeneratedImagePrevi
       url,
       label: tool.activity.kind === 'image_import' ? '已导入图片' : '已应用图片',
       title: typeof details?.title === 'string' ? details.title : '',
-      engine: tool.activity.kind === 'image_import' ? '搜索图片' : '当前图片',
+      engine: tool.name === 'import_chat_image' ? '会话附图' : tool.activity.kind === 'image_import' ? '搜索图片' : '当前图片',
       width: typeof details?.width === 'number' && details.width > 0 ? details.width : null,
       height: typeof details?.height === 'number' && details.height > 0 ? details.height : null,
       sourcePageUrl: typeof details?.source_page_url === 'string' ? details.source_page_url : '',

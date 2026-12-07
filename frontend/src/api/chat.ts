@@ -2,7 +2,7 @@ import { ApiError, apiUpload as uploadForm, authenticatedFetch } from './client'
 import type { UploadOptions } from './client'
 import { retryRequest } from '../utils/retry'
 import type { RetryStatus } from '../utils/retry'
-import type { AgentRunStatus, AssistantTurnBlock, ChangeSummary, ChatContextCompactResult, ChatContextStats, ChatHistoryArchive, ChatImageAttachment, ChatMessageItem, ChatSessionItem, ChatUserQuestion, ContextCompaction, LayoutReferenceImitationStrength, ReadRange, ReasoningTrace, SelectedElementContext, ToolActivity, ToolExecution } from '../types'
+import type { AgentRunStatus, AssistantTurnBlock, ChangeSummary, ChatContextCompactResult, ChatContextStats, ChatHistoryArchive, ChatImageAttachment, ChatMessageItem, ChatSessionItem, ChatUserQuestion, ComplianceCheckRequestEvent, ContextCompaction, LayoutReferenceImitationStrength, ReadRange, ReasoningTrace, SelectedElementContext, ToolActivity, ToolExecution } from '../types'
 
 export const MAX_CHAT_IMAGES_PER_MESSAGE = 100
 import { sanitizeSelectedElements } from '../utils/selectedElements'
@@ -24,6 +24,7 @@ export type ChatStreamEvent =
   | { event: 'reasoning_delta'; data: { text: string; _transient?: boolean } }
   | { event: 'tool_call'; data: { id?: string; replaces_id?: string; name: string; arguments: ToolExecution['arguments']; preparing?: boolean; argument_tokens?: number } }
   | { event: 'user_question'; data: ChatUserQuestion }
+  | { event: 'compliance_check_request'; data: ComplianceCheckRequestEvent }
   | {
       event: 'tool_result'
       data: { id?: string; name: string; result: string; html?: string; read_range?: ReadRange; change_summary?: ChangeSummary; activity?: ToolActivity; model_input?: ToolExecution['model_input'] }

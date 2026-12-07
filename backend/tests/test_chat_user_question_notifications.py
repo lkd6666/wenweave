@@ -201,7 +201,7 @@ class PendingUserQuestionNotificationTests(unittest.IsolatedAsyncioTestCase):
             with (
                 self.session_factory() as db,
                 patch.object(chat_module, "agent_run_manager", manager),
-                patch("app.services.wechat_compliance.get_official_compliance_engine", side_effect=AssertionError("Unexpected automatic check")) as checker,
+                patch("app.services.wechat_compliance.run_compliance_check", side_effect=AssertionError("Unexpected automatic check")) as checker,
             ):
                 user = db.get(User, 1)
                 result = await chat_module.cancel_chat_run(1, "run-later", user, db)

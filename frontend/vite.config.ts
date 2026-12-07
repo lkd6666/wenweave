@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
 interface LayoutCaptureDownloadMetadata {
   file_name?: unknown
@@ -22,9 +23,32 @@ function layoutCaptureExtensionDownloadUrl() {
   return '/downloads/layout-capture-extension.zip'
 }
 
+import type { Plugin } from 'vite'
+
+const WECHAT_COMPLIANCE_VIRTUAL_ID = 'virtual:wechat-compliance-bundle'
+const RESOLVED_WECHAT_COMPLIANCE_VIRTUAL_ID = `\0${WECHAT_COMPLIANCE_VIRTUAL_ID}`
+const WECHAT_COMPLIANCE_BUNDLE_PATH = fileURLToPath(
+  new URL('../_third_party/verify-article-structure-spec/cli/dist/verify-article-structure.browser.js', import.meta.url),
+)
+
+function wechatComplianceBundlePlugin(): Plugin {
+  return {
+    name: 'wechat-compliance-bundle',
+    resolveId(id) {
+      if (id === WECHAT_COMPLIANCE_VIRTUAL_ID) return RESOLVED_WECHAT_COMPLIANCE_VIRTUAL_ID
+      return null
+    },
+    load(id) {
+      if (id !== RESOLVED_WECHAT_COMPLIANCE_VIRTUAL_ID) return null
+      const source = readFileSync(WECHAT_COMPLIANCE_BUNDLE_PATH, 'utf8')
+      return `export default ${JSON.stringify(source)};`
+    },
+  }
+}
+
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), wechatComplianceBundlePlugin()],
   define: {
     __LAYOUT_CAPTURE_EXTENSION_DOWNLOAD_URL__: JSON.stringify(layoutCaptureExtensionDownloadUrl()),
   },

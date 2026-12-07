@@ -25,7 +25,7 @@ cd /opt/yibanpaiban/backend
 
 依次使用标签 `idle-no-clients`、`idle-10-sse`、`single-run`、`double-run-search`、`long-conversation`、`large-tool-arguments`、`idle-120s-after-compliance`。每个场景保留相同文章、模型输出和运行时长。`double-run-search` 必须同时触发两个不同用户的排版任务与一次搜图；本方案将单用户并发设为 1，不能用同一账号伪造双任务。
 
-验收时记录：整机最低 `MemAvailable`、应用进程树峰值 RSS/Swap、MySQL 与 SearXNG 容器峰值、各阶段耗时、模型等待、本地处理耗时、SQL digest 次数、浏览器子进程数。任务结束 120 秒后 Chromium/Playwright 子进程应消失；连续 20 轮后进程数、参考排版缓存条目和存活任务数应稳定。普通文章的结果不能替代超大文档边界测试。
+验收时记录：整机最低 `MemAvailable`、应用进程树峰值 RSS/Swap、MySQL 与 SearXNG 容器峰值、各阶段耗时、模型等待、本地处理耗时、SQL digest 次数。合规检测已改为在线委托用户浏览器沙箱执行、离线执行服务端纯静态层子集，服务端不再产生 Chromium/Playwright 子进程；连续 20 轮后进程数、参考排版缓存条目和存活任务数应稳定。普通文章的结果不能替代超大文档边界测试。
 
 前端用同一固定事件脚本分别测试前台与隐藏页。记录 Chrome Performance 中的长任务，覆盖流式活动消息、历史消息、长文变短文、图片加载、容器宽度变化和暗色模式；隐藏页仍应处理完成事件和待确认通知，纯展示倒计时、预览测量与工作台 AI 状态刷新应暂停，回到前台后立即同步。
 

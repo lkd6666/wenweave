@@ -179,7 +179,11 @@ def classify_operation(method: str, raw_path: str) -> AuditRoute | None:
     if method not in {"POST", "PUT", "PATCH", "DELETE"}:
         return None
     path = _normal_path(raw_path)
-    if path in {"/api/compliance/check", "/api/layout-references/preview"} or path.endswith("/chat-context/preview"):
+    if (
+        path in {"/api/compliance/check", "/api/layout-references/preview"}
+        or path.endswith("/chat-context/preview")
+        or "/compliance-checks/" in path
+    ):
         return None
     document_id = _document_id(path)
     session_id = _session_id(path)

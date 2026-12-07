@@ -372,9 +372,8 @@ async def lifespan(app: FastAPI):
         for task in (cleanup_task, recovery_task):
             with suppress(asyncio.CancelledError):
                 await task
-        # The checker is lazy, so this is a no-op when no model requested a
-        # verification. Closing it here releases its Chromium process before
-        # Uvicorn tears down the worker.
+        # Release in-memory compliance caches and wake any waiting SSE delegation
+        # calls before Uvicorn tears down the worker.
         await asyncio.to_thread(close_official_compliance_engine)
 
 

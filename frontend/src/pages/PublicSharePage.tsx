@@ -80,7 +80,7 @@ export default function PublicSharePage() {
     } catch (err) {
       if (err instanceof PublicShareError && err.status === 410) setError({ kind: 'expired', message: '此分享链接已失效' })
       else if (err instanceof PublicShareError && err.status === 404) setError({ kind: 'missing', message: '分享链接不存在' })
-      else setError({ kind: 'unavailable', message: '暂时无法加载分享内容' })
+      else if (!revisionRef.current) setError({ kind: 'unavailable', message: '暂时无法加载分享内容' })
     } finally {
       refreshInFlightRef.current = false
       setLoading(false)
@@ -122,10 +122,13 @@ export default function PublicSharePage() {
   useEffect(() => {
     if (!token || error) return
     let disposed = false
+    let checking = false
     const checkForChanges = async () => {
-      if (disposed || document.visibilityState !== 'visible' || refreshInFlightRef.current) return
+      if (disposed || checking || document.visibilityState !== 'visible' || refreshInFlightRef.current) return
+      checking = true
       try {
         const latest = await publicSharesApi.revision(token)
+        if (disposed) return
         const needsContent = latest.revision !== revisionRef.current
           || Date.now() >= assetRefreshAtRef.current - ASSET_REFRESH_MARGIN_MS
         if (needsContent) await loadContent()
@@ -138,17 +141,19 @@ export default function PublicSharePage() {
               : { kind: 'missing', message: '分享链接不存在' },
           )
         }
+      } finally {
+        checking = false
       }
     }
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') void checkForChanges()
-    }
+    const checkVisibleShare = () => void checkForChanges()
     const timer = window.setInterval(() => void checkForChanges(), POLL_INTERVAL_MS)
-    document.addEventListener('visibilitychange', onVisibilityChange)
+    document.addEventListener('visibilitychange', checkVisibleShare)
+    window.addEventListener('focus', checkVisibleShare)
     return () => {
       disposed = true
       window.clearInterval(timer)
-      document.removeEventListener('visibilitychange', onVisibilityChange)
+      document.removeEventListener('visibilitychange', checkVisibleShare)
+      window.removeEventListener('focus', checkVisibleShare)
     }
   }, [error, loadContent, token])
 

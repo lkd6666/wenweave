@@ -4,6 +4,8 @@ import type { ToolActivityTarget, ToolExecution } from '../types'
 type ResultRecord = Record<string, unknown>
 
 const FIELD_LABELS: Record<string, string> = {
+  attachment_id: '附图编号', asset_id: '素材编号', saved_count: '已保存图片数', failed_count: '失败图片数',
+  deduplicated_count: '重复项数', max_batch_size: '每批上限', partial: '部分成功',
   files: '源码文件', characters: '字符数', lines: '行数', readonly: '只读',
   start: '起始字符', end: '结束字符', before_start: '原起始字符', before_end: '原结束字符', line: '行号', groups: '工具组',
   requested_start: '请求起始字符', requested_end: '请求结束字符', context_start: '上下文起始字符', context_end: '上下文结束字符',

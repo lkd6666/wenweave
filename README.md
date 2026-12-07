@@ -121,8 +121,7 @@ FastAPI（鉴权、Agent、文档、同步、SSE）
 ### 环境要求
 
 - Python 3.11 或更高版本
-- Node.js 20.19+ 或 22.12+（仅前端开发/构建需要；生产运行不需要 Node.js）
-- Chromium（Python Playwright 用于官方微信合规检测）
+- Node.js 20.19+ 或 22.12+（仅前端开发/构建需要；生产运行不需要 Node.js 或服务端 Chromium/Playwright）
 - MySQL 5.7 或 8.0，数据库字符集必须为 `utf8mb4`（正式部署必需；SQLite 仅用于本地实验和测试）
 - 可选：Docker Compose（运行 SearXNG 搜图服务）
 
@@ -143,7 +142,6 @@ cd backend
 python -m venv venv
 .\venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-python -m playwright install chromium
 Copy-Item .env.example .env
 ```
 
@@ -159,7 +157,7 @@ macOS / Linux 激活虚拟环境时使用 `source venv/bin/activate`，复制配
 
 后端启动时会自动创建缺失的数据表并执行兼容性 schema migration；已有数据库请先完成备份。
 token 估算使用仓库内置并校验哈希的 `o200k_base` 字表，启动时预加载，无需在线下载；实际计费以提供方返回的用量为准。
-官方合规 Chromium 在首次检测时才启动，由单个工作线程复用；默认空闲 10 秒释放浏览器、120 秒释放 Playwright 驱动。编辑、保存和同步草稿不会自动发起检测，编辑后只会使上次报告失效。
+官方微信合规检测无需在服务器安装 Playwright 或 Chromium：用户在线编辑时（含手动点击与 Agent SSE 委托），官方规则包在用户浏览器隔离沙箱中按需懒加载并执行全量检测；用户离线纯后台运行时，后端自动降级为纯 Python 静态层检测（无静态违规时标记为仅静态/待浏览器复核）。编辑、保存和同步草稿不会自动发起检测，编辑后只会使上次报告失效。
 
 ### 3. 启动前端
 

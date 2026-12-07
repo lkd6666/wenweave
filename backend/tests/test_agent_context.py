@@ -196,8 +196,8 @@ class AgentContextBuilderTests(unittest.TestCase):
         self.model.context_window_tokens = 100_000
         self.model.context_compaction_threshold_tokens = 80_000
         rows = [
-            self.add_turn("早期任务 " + "earlier " * 20_000, MessageRole.USER),
-            self.add_turn("最近任务 " + "recent " * 40_000, MessageRole.USER),
+            self.add_turn("早期任务 " + "earlier " * 32_000, MessageRole.USER),
+            self.add_turn("最近任务 " + "recent " * 64_000, MessageRole.USER),
         ]
         builder = self.builder(rows)
         prepared = asyncio.run(builder.prepare(self._Compactor()))

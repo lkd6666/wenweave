@@ -89,24 +89,13 @@ cd /www/wwwroot/yibanpaiban/backend
 python3 -m venv venv
 ./venv/bin/pip install --upgrade pip
 ./venv/bin/pip install -r requirements.txt
-./venv/bin/python -m playwright install-deps chromium
-install -d -m 0755 -o www -g www /home/www
-sudo -H -u www ./venv/bin/python -m playwright install --only-shell chromium
 mkdir -p data/uploads
 chown -R www:www /www/wwwroot/yibanpaiban
 ```
 
-官方微信合规检测使用 Python Playwright Chromium headless shell，不需要 Node.js。`install-deps` 需要 root 权限；浏览器文件则必须使用实际运行 Uvicorn 的 `www` 用户安装。不要只用 root 执行 `playwright install`，否则文件会进入 `/root/.cache/ms-playwright`，而 `www` 进程仍会报浏览器不存在。若系统没有 `sudo`，等效命令为 `runuser -u www -- env HOME=/home/www ./venv/bin/python -m playwright install --only-shell chromium`。
+官方微信合规检测无需在服务器安装 Playwright、Chromium 或 Node.js：用户在线编辑时（手动检测与 Agent 经 SSE 委托），官方规则包在用户浏览器隔离沙箱中按需加载并执行全量规则；用户离线纯后台运行时，后端自动执行纯 Python 静态层规则（不启动浏览器），待用户回到编辑器后再按需运行完整检测。
 
-每次升级或重装 `requirements.txt` 后都要重新执行上面的安装命令，确保 headless shell 与当前虚拟环境的 Playwright 版本匹配，然后在宝塔面板重启 Python 项目。不要把 Playwright 缓存中的 `chromium-*/chrome-linux64/chrome` 写入 `WECHAT_COMPLIANCE_BROWSER_EXECUTABLE_PATH`；若此前按旧说明写入过，请将该项留空。`p.chromium.executable_path` 指向完整 Chromium，不能证明默认无头启动所需的 shell 已安装。重启前以运行用户执行真实启动测试：
-
-```bash
-sudo -H -u www ./venv/bin/python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); b=p.chromium.launch(headless=True); page=b.new_page(); page.set_content("<p>ok</p>"); print("Chromium headless shell OK:", page.text_content("p")); b.close(); p.stop()'
-```
-
-浏览器按需启动并由进程复用，最后一次检测完成且队列为空 10 秒后释放 Chromium；较小的 Playwright 驱动保留至 120 秒，以便短间隔检测重用。可分别用 `WECHAT_COMPLIANCE_BROWSER_IDLE_SECONDS` 和 `WECHAT_COMPLIANCE_DRIVER_IDLE_SECONDS` 调整。已有部署若在 `backend/.env` 中设置了浏览器空闲时间 `120`，需改为 `10` 才能降低检测后的常驻内存。不可用时返回“未验证”，不会阻止编辑、保存或公众号草稿同步。若服务器已有系统 Chromium，可在 `backend/.env` 设置 `WECHAT_COMPLIANCE_BROWSER_EXECUTABLE_PATH=/实际/chromium路径`。
-
-冷启动有独立的 `WECHAT_COMPLIANCE_BROWSER_STARTUP_TIMEOUT_SECONDS=40` 秒预算，启动成功后的规则执行仍按 `WECHAT_COMPLIANCE_CHECK_TIMEOUT_SECONDS=20` 秒限制。合规检测由模型主动调用或用户手动触发，任务完成、取消、失败和恢复时均不自动检测。
+在线委托默认超时为 `WECHAT_COMPLIANCE_CLIENT_TIMEOUT_SECONDS=15` 秒，SSE 断线重连宽限期为 `WECHAT_COMPLIANCE_CLIENT_RECONNECT_GRACE_SECONDS=1.5` 秒（已有 `.env` 中残留的旧 `WECHAT_COMPLIANCE_BROWSER_*` 变量会被安全忽略）。合规检测由模型主动调用或用户手动触发，任务完成、取消、失败和恢复时均不自动检测，也不会阻止编辑、保存或公众号草稿同步。
 
 在宝塔“Python 项目”中新增项目，项目路径选择 `backend`，运行用户选择 `www`，启动命令填写：
 

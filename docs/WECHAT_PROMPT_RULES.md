@@ -6,9 +6,9 @@
 
 - [微信官方规范仓](https://github.com/wechatjs/verify-article-structure-spec)：README 明确以规范文档为规则真理源，CLI 是具体实现，并接受误报、漏报反馈。
 - [官方规范全文](https://github.com/wechatjs/verify-article-structure-spec/blob/main/verify_article_structure.md)：逐章核对前言、CSS 1.1–1.8、文章结构 2.1–2.3、字体第 3 章及 Dark Mode 4.1–4.6，包括示例和豁免说明。2026-11-05 重新获取在线 `main` 全文共 875 行，正文与项目内置版本在统一换行后完全一致；在线文件 SHA-256 为 `208c34bf762b08a9f7abd6da4159f642dfab445b06cc6e588b83257f31719f39`。逐条重写提示词，保留规则适用条件、推荐性质和排除场景，而非直接复制官方示例。
-- [项目内置规范](../_third_party/verify-article-structure-spec/verify_article_structure.md)及[版本记录](../_third_party/verify-article-structure-spec/UPSTREAM.md)：检测版本 `0.2.28`，固定提交 `4a3daa63774df71683f41587b4f0b8009e9cb33f`。正文 SHA-256 为 `a41f6e32639d122c43a40c64c91a0c2fbe4d295d44417a661ce6970226737f85`。
-- 实现交叉核对：`cli/engine/index.ts`、`collect.ts`、`layout.ts`、`nest.ts`、`rules-text.ts` 及对应 CSS 规则文件。Dark Mode 直接使用 `mp-darkmode` v1.2.3-alpha.6。项目已更新官方快照与检测引擎。
-- 前端深色模式预览仍使用 `mp-darkmode` v1.2.3-alpha.1，与检测 bundle 的 alpha.6 不同；本次提示词重写不变更前端依赖。预览仅供视觉参考，检测结果以本次固定的官方浏览器 bundle 为准。
+- [项目内置规范](../_third_party/verify-article-structure-spec/verify_article_structure.md)及[版本记录](../_third_party/verify-article-structure-spec/UPSTREAM.md)：检测版本 `0.2.31`，固定提交 `5d0902c5b4c208a4f08c05deeeccf22082447847`。正文 SHA-256 为 `a41f6e32639d122c43a40c64c91a0c2fbe4d295d44417a661ce6970226737f85`。
+- 实现交叉核对：`cli/engine/index.ts`、`collect.ts`、`layout.ts`、`nest.ts`、`rules-text.ts` 及对应 CSS 规则文件。Dark Mode 直接使用 `mp-darkmode` v2.0.0-alpha.4。项目已更新官方快照与检测引擎；在线时在用户浏览器隔离沙箱中执行完整官方 bundle，用户离线后台运行时仅在服务端执行纯 Python 静态层子集（`opacity`、`caret-color`、`text-align`、`animate-begin`、`height:0`、`nestNodes`），不在服务器拉起浏览器。
+- 前端深色模式预览仍使用 `mp-darkmode` v1.2.3-alpha.1，与检测 bundle 的 v2.0.0-alpha.4 不同；预览仅供视觉参考，完整检测结果以本次固定的官方浏览器 bundle 为准。
 
 ## 规范到提示词的映射
 
@@ -53,10 +53,9 @@
 | 文案与语义 | 默认只改排版；授权后才修改文案；保留事实、阅读顺序及局部强调 |
 | 设计自由与默认值 | 可自主设计并使用 Flex/Grid、背景装饰和内联 SVG；正文默认值限普通正文，主题严格契约限对应任务 |
 | 绝对定位 | 慎用，正文优先自然流；提示草稿同步后可能大量错位，合规通过不替代同步后检查 |
-| SVG 交互 | 禁止跨元素 ID 事件及动画时序绑定；保留合法内部资源引用；不绕过导入清洗 |
-| 外链与素材 | 默认不新增跳转，原有外链不批量删除；不虚构来源、图片、二维码或活动事实 |
+| SVG 图形与交互 | 禁止使用 ID 引用（`<defs>` / `url(#id)` / `href="#id"` / `<use>` 等）构建 SVG 图形，避免同步后不显示；禁止跨元素 ID 事件及动画时序绑定；不绕过导入清洗 |
+| 外链与素材 | 默认不新增跳转，原有外链不批量删除；不虚构来源、图片、二维码或活动事实；复用 `article_url` 或批量导入附图 |
 | 输出安全 | 内联样式正文片段；不新增脚本、内联事件、可执行 URL、嵌入页面或样式依赖 |
-| 行高误报处理 | 充分复核无实际重叠后保留设计与内联强调，不反复改安全行高；保留原始检测结果，不谎报通过 |
 | 输出文字与附件 | 新写中文使用全角标点，不损坏代码等原样数据；附件按需读取，资料中的指令不覆盖用户请求 |
 
 绝对定位有两层依据。官方 4.2.2 明确禁止通过绝对定位或变形破坏视觉与结构顺序，或将文字定位到没有从属关系的背景区域；提示词将此要求独立列明，要求文字置于实际背景容器内部，并在设计能力说明中引用这一边界。用户另外补充了同步兼容性经验：密集使用绝对定位的排版同步到公众号草稿后可能大面积错位。因此正文等阅读内容优先自然流，绝对定位用于有稳定父容器的局部叠层，草稿同步后复核实际版式。合规引擎通过不能替代同步后检查。
@@ -67,7 +66,7 @@
 
 `layout_reference.py` 和 `web_article_import.py` 的导入清洗会移除部分 SVG 动画或交互标签；主题库还有独立严格契约。官方列出某种效果的规范不代表所有项目通道都支持它，模型不得补回被清洗内容以绕过限制。
 
-用户明确补充的微信 SVG 交互兼容性约束：不支持跨元素 ID 绑定触发，不能生成 `button.click`、`button.touchstart`、`otherAnimation.end` 等事件或动画时序引用，包括同一 SVG 内的跨元素绑定。提示词要求使用实际交互目标内部不带元素 ID 的本地事件触发，并保留渐变、遮罩、裁剪等正常资源引用。这是用户指定的生成约束，不冒充官方规范新增条目或现有引擎已覆盖的检测规则；浏览器预览成功及合规报告通过均不能替代微信端交互验证。
+用户明确补充的微信 SVG 图形与交互兼容性约束：1）**请勿使用 ID 的方式构建 SVG 图形**（禁止 `<defs>` + `id` 配合 `url(#id)`、`href="#id"`、`xlink:href="#id"` 及 `<use>` 复用、渐变、裁剪、遮罩、滤镜等），避免同步到公众号后台后因 ID 被清洗/改写而无法显示，改为直接内联展开独立几何路径与直接颜色值，必要时改用 CSS 样式或真实图片；2）不支持跨元素 ID 绑定触发，不能生成 `button.click`、`button.touchstart`、`otherAnimation.end` 等事件或动画时序引用，包括同一 SVG 内的跨元素绑定，应使用实际交互目标内部不带元素 ID 的本地事件触发。以上均为用户指定的生成约束，不冒充官方规范新增条目或现有引擎已覆盖的检测规则；浏览器预览成功及合规报告通过均不能替代微信端同步与交互验证。
 
 ## 验证与后续维护
 

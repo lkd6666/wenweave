@@ -451,6 +451,13 @@ async def _ask_generation_model(generation: TemplateGeneration) -> str:
             user_id=generation.user_id,
             source=ModelCallSource.TEMPLATE_GENERATION,
             source_id=generation.id,
+            provider_id=model.provider_id,
+            provider_name=model.provider.name if model.provider else "",
+            provider_type=model.provider.provider_type.value if model.provider else "",
+            model_name=model.model_name,
+            model_display_name=model.display_name,
+            reasoning_effort="off",
+            is_stream=False,
         )
         content = getattr(response, "content", response)
         if isinstance(content, list):

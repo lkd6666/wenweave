@@ -54,10 +54,10 @@ CREATE TABLE gzh_theme_generations (
 	reference_asset_ids_json TEXT NOT NULL,
 	output_json LONGTEXT NOT NULL,
 	validation_json LONGTEXT NOT NULL,
-	progress_stage VARCHAR(32) NOT NULL DEFAULT 'pending',
-	progress_current INT NOT NULL DEFAULT 0,
-	progress_total INT NOT NULL DEFAULT 0,
-	progress_message VARCHAR(256) NOT NULL DEFAULT '',
+	progress_stage VARCHAR(32) NOT NULL,
+	progress_current INTEGER NOT NULL,
+	progress_total INTEGER NOT NULL,
+	progress_message VARCHAR(256) NOT NULL,
 	error_message VARCHAR(2048) NOT NULL,
 	status ENUM('pending','running','succeeded','failed','cancelled','saved') NOT NULL,
 	cancel_requested BOOL NOT NULL,
@@ -73,22 +73,50 @@ CREATE INDEX ix_gzh_theme_generations_user_id ON gzh_theme_generations (user_id)
 CREATE TABLE model_call_records (
 	id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
 	model_id BIGINT UNSIGNED NOT NULL,
+	model_kind VARCHAR(16) NOT NULL DEFAULT 'chat',
+	provider_id BIGINT UNSIGNED,
+	provider_name VARCHAR(128) NOT NULL DEFAULT '',
+	provider_type VARCHAR(48) NOT NULL DEFAULT '',
+	model_name VARCHAR(256) NOT NULL DEFAULT '',
+	model_display_name VARCHAR(256) NOT NULL DEFAULT '',
 	user_id BIGINT UNSIGNED,
-	source ENUM('agent','agent_context_compaction','agent_runtime_compaction','theme_generation','template_generation') NOT NULL,
+	username VARCHAR(64) NOT NULL DEFAULT '',
+	user_display_name VARCHAR(64) NOT NULL DEFAULT '',
+	document_id BIGINT UNSIGNED,
+	document_title VARCHAR(256) NOT NULL DEFAULT '',
+	source ENUM('agent','agent_context_compaction','agent_runtime_compaction','theme_generation','template_generation','image_generation','image_edit','connection_test') NOT NULL,
 	source_id VARCHAR(64) NOT NULL,
+	reasoning_effort VARCHAR(24) NOT NULL DEFAULT '',
+	endpoint VARCHAR(256) NOT NULL DEFAULT '',
+	is_stream BOOL NOT NULL DEFAULT '0',
+	client_ip VARCHAR(45) NOT NULL DEFAULT '',
+	ip_region VARCHAR(128) NOT NULL DEFAULT '',
 	status ENUM('running','completed','failed','cancelled','abandoned') NOT NULL,
+	http_status INTEGER,
 	usage_reported BOOL NOT NULL,
 	input_tokens INTEGER,
 	output_tokens INTEGER,
 	cache_read_tokens INTEGER,
 	cache_write_tokens INTEGER,
-	error_message VARCHAR(512) NOT NULL,
+	reasoning_tokens INTEGER,
+	first_token_ms INTEGER,
+	duration_ms INTEGER,
+	output_tps FLOAT,
+	attempt INTEGER NOT NULL DEFAULT '1',
+	turn INTEGER,
+	request_id VARCHAR(128) NOT NULL DEFAULT '',
+	error_message VARCHAR(2048) NOT NULL,
 	started_at DATETIME NOT NULL,
 	finished_at DATETIME,
 	PRIMARY KEY (id)
 )CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+CREATE INDEX ix_model_call_records_client_ip ON model_call_records (client_ip);
+CREATE INDEX ix_model_call_records_document_started ON model_call_records (document_id, started_at);
 CREATE INDEX ix_model_call_records_model_started ON model_call_records (model_id, started_at);
+CREATE INDEX ix_model_call_records_provider_started ON model_call_records (provider_id, started_at);
 CREATE INDEX ix_model_call_records_source_started ON model_call_records (source, started_at);
+CREATE INDEX ix_model_call_records_started_at ON model_call_records (started_at);
+CREATE INDEX ix_model_call_records_status_started ON model_call_records (status, started_at);
 CREATE INDEX ix_model_call_records_user_started ON model_call_records (user_id, started_at);
 
 
@@ -128,7 +156,7 @@ CREATE TABLE users (
 	username VARCHAR(64) NOT NULL,
 	display_name VARCHAR(64) NOT NULL,
 	password_hash VARCHAR(255) NOT NULL,
-	password_change_required BOOL NOT NULL DEFAULT 0,
+	password_change_required BOOL NOT NULL,
 	`role` ENUM('ADMIN','USER') NOT NULL,
 	is_active BOOL NOT NULL,
 	created_at DATETIME NOT NULL DEFAULT now(),
@@ -239,7 +267,7 @@ CREATE TABLE chat_layout_references (
 	extracted_from VARCHAR(64) NOT NULL,
 	warning VARCHAR(1024),
 	preview_token_hash VARCHAR(64) NOT NULL,
-	preview_token_encrypted VARCHAR(512) NULL,
+	preview_token_encrypted VARCHAR(512),
 	expires_at DATETIME NOT NULL,
 	created_at DATETIME NOT NULL DEFAULT now(),
 	PRIMARY KEY (reference_id),
@@ -249,21 +277,38 @@ CREATE INDEX ix_chat_layout_references_expires_at ON chat_layout_references (exp
 CREATE INDEX ix_chat_layout_references_user_id ON chat_layout_references (user_id);
 
 
-CREATE TABLE layout_capture_sessions (
-	id VARCHAR(36) NOT NULL,
-	user_id BIGINT UNSIGNED NOT NULL,
-	canonical_url VARCHAR(2048) NOT NULL,
-	purpose VARCHAR(32) NOT NULL DEFAULT 'layout_reference',
-	token_hash VARCHAR(64) NOT NULL,
-	status VARCHAR(16) NOT NULL,
-	expires_at DATETIME NOT NULL,
-	consumed_at DATETIME,
-	created_at DATETIME NOT NULL DEFAULT now(),
+CREATE TABLE client_ip_settings (
+	id INTEGER NOT NULL,
+	override_enabled BOOL NOT NULL DEFAULT '0',
+	client_ip_mode VARCHAR(16) NOT NULL DEFAULT 'proxy',
+	trusted_proxy_cidrs VARCHAR(2048) NOT NULL DEFAULT '',
+	trusted_client_ip_headers VARCHAR(512) NOT NULL DEFAULT '',
+	trusted_proxy_hops INTEGER NOT NULL DEFAULT '0',
+	xff_fallback VARCHAR(24) NOT NULL DEFAULT 'right_untrusted',
+	trusted_cdn_proxies VARCHAR(2048) NOT NULL DEFAULT '',
+	cdn_origin_verify_token_encrypted TEXT NOT NULL,
+	updated_by_id BIGINT UNSIGNED,
+	updated_at DATETIME NOT NULL DEFAULT now(),
 	PRIMARY KEY (id),
-	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
+	FOREIGN KEY(updated_by_id) REFERENCES users (id) ON DELETE SET NULL
 )CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
-CREATE INDEX ix_layout_capture_sessions_expires_at ON layout_capture_sessions (expires_at);
-CREATE INDEX ix_layout_capture_sessions_user_id ON layout_capture_sessions (user_id);
+
+
+CREATE TABLE concurrency_settings (
+	id INTEGER NOT NULL,
+	global_max_concurrent_runs INTEGER NOT NULL DEFAULT '10',
+	default_user_max_concurrent_runs INTEGER NOT NULL DEFAULT '3',
+	default_user_starts_per_minute INTEGER NOT NULL DEFAULT '12',
+	global_max_concurrent_image_generations INTEGER NOT NULL DEFAULT '10',
+	default_user_max_concurrent_image_generations INTEGER NOT NULL DEFAULT '3',
+	high_priority_reserved_slots INTEGER NOT NULL DEFAULT '0',
+	high_priority_threshold INTEGER NOT NULL DEFAULT '80',
+	default_user_priority INTEGER NOT NULL DEFAULT '50',
+	updated_by_id BIGINT UNSIGNED,
+	updated_at DATETIME NOT NULL DEFAULT now(),
+	PRIMARY KEY (id),
+	FOREIGN KEY(updated_by_id) REFERENCES users (id) ON DELETE SET NULL
+)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
 
 
 CREATE TABLE document_groups (
@@ -278,6 +323,21 @@ CREATE TABLE document_groups (
 	CONSTRAINT uq_document_groups_owner_name UNIQUE (owner_id, name),
 	FOREIGN KEY(owner_id) REFERENCES users (id) ON DELETE CASCADE,
 	FOREIGN KEY(last_modified_by_id) REFERENCES users (id) ON DELETE SET NULL
+)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+
+
+CREATE TABLE group_concurrency_rules (
+	group_id BIGINT UNSIGNED NOT NULL,
+	group_max_concurrent_runs INTEGER,
+	member_max_concurrent_runs INTEGER,
+	member_starts_per_minute INTEGER,
+	group_max_concurrent_image_generations INTEGER,
+	member_max_concurrent_image_generations INTEGER,
+	priority INTEGER,
+	note VARCHAR(256) NOT NULL DEFAULT '',
+	updated_at DATETIME NOT NULL DEFAULT now(),
+	PRIMARY KEY (group_id),
+	FOREIGN KEY(group_id) REFERENCES user_groups (id) ON DELETE CASCADE
 )CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
 
 
@@ -331,6 +391,23 @@ CREATE TABLE image_library_settings (
 )CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
 
 
+CREATE TABLE layout_capture_sessions (
+	id VARCHAR(36) NOT NULL,
+	user_id BIGINT UNSIGNED NOT NULL,
+	canonical_url VARCHAR(2048) NOT NULL,
+	purpose VARCHAR(32) NOT NULL,
+	token_hash VARCHAR(64) NOT NULL,
+	status VARCHAR(16) NOT NULL,
+	expires_at DATETIME NOT NULL,
+	consumed_at DATETIME,
+	created_at DATETIME NOT NULL DEFAULT now(),
+	PRIMARY KEY (id),
+	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
+)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+CREATE INDEX ix_layout_capture_sessions_expires_at ON layout_capture_sessions (expires_at);
+CREATE INDEX ix_layout_capture_sessions_user_id ON layout_capture_sessions (user_id);
+
+
 CREATE TABLE operation_logs (
 	id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
 	actor_user_id BIGINT UNSIGNED,
@@ -367,6 +444,18 @@ CREATE INDEX ix_operation_logs_session_id ON operation_logs (session_id);
 CREATE INDEX ix_operation_logs_status ON operation_logs (status);
 
 
+CREATE TABLE refresh_sessions (
+	id VARCHAR(32) NOT NULL,
+	user_id BIGINT UNSIGNED NOT NULL,
+	token_id VARCHAR(32) NOT NULL,
+	expires_at DATETIME NOT NULL,
+	PRIMARY KEY (id),
+	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
+)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+CREATE INDEX ix_refresh_sessions_expires_at ON refresh_sessions (expires_at);
+CREATE INDEX ix_refresh_sessions_user_id ON refresh_sessions (user_id);
+
+
 CREATE TABLE template_categories (
 	id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
 	name VARCHAR(80) NOT NULL,
@@ -380,6 +469,19 @@ CREATE TABLE template_categories (
 	FOREIGN KEY(updated_by_id) REFERENCES users (id) ON DELETE SET NULL
 )CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
 CREATE UNIQUE INDEX ix_template_categories_name ON template_categories (name);
+
+
+CREATE TABLE user_concurrency_rules (
+	user_id BIGINT UNSIGNED NOT NULL,
+	max_concurrent_runs INTEGER,
+	starts_per_minute INTEGER,
+	max_concurrent_image_generations INTEGER,
+	priority INTEGER,
+	note VARCHAR(256) NOT NULL DEFAULT '',
+	updated_at DATETIME NOT NULL DEFAULT now(),
+	PRIMARY KEY (user_id),
+	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
+)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
 
 
 CREATE TABLE user_group_members (
@@ -639,6 +741,14 @@ CREATE TABLE document_agent_memories (
 CREATE INDEX ix_document_agent_memories_document_id ON document_agent_memories (document_id);
 
 
+CREATE TABLE document_image_grants (
+	document_id BIGINT UNSIGNED NOT NULL,
+	object_key VARCHAR(512) NOT NULL,
+	PRIMARY KEY (document_id, object_key),
+	FOREIGN KEY(document_id) REFERENCES documents (id) ON DELETE CASCADE
+)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+
+
 CREATE TABLE document_imports (
 	id VARCHAR(36) NOT NULL,
 	owner_id BIGINT UNSIGNED NOT NULL,
@@ -837,7 +947,7 @@ CREATE TABLE chat_context_snapshots (
 	input_budget_tokens INTEGER NOT NULL,
 	source_event_count INTEGER NOT NULL,
 	source_prefix_hash VARCHAR(80) NOT NULL,
-	source_max_event_id INTEGER NOT NULL DEFAULT 0,
+	source_max_event_id INTEGER NOT NULL,
 	context_generation INTEGER NOT NULL,
 	is_active BOOL NOT NULL,
 	active_slot INTEGER,
@@ -1003,6 +1113,7 @@ CREATE TABLE image_generations (
 	provider_task_id VARCHAR(256) NOT NULL,
 	status ENUM('pending','running','succeeded','failed','cancelled') NOT NULL,
 	cancel_requested BOOL NOT NULL,
+	origin_client_ip VARCHAR(45) NOT NULL DEFAULT '',
 	usage_json LONGTEXT NOT NULL,
 	error_message VARCHAR(2048) NOT NULL,
 	created_at DATETIME NOT NULL DEFAULT now(),
@@ -1120,12 +1231,15 @@ CREATE TABLE agent_runs (
 	status ENUM('PENDING','RUNNING','WAITING_FOR_INPUT','CANCELLING','COMPLETED','CANCELLED','FAILED') NOT NULL,
 	error_message LONGTEXT NOT NULL,
 	checkpoint_html LONGTEXT NOT NULL,
+	checkpoint_document_html LONGTEXT,
 	owner_id VARCHAR(160) NOT NULL DEFAULT '',
 	lease_expires_at DATETIME,
 	heartbeat_at DATETIME,
 	cancel_requested_at DATETIME,
 	worker_pid INTEGER,
 	last_phase VARCHAR(64) NOT NULL DEFAULT '',
+	priority INTEGER NOT NULL DEFAULT '50',
+	model_id BIGINT UNSIGNED,
 	last_progress_at DATETIME,
 	event_sequence INTEGER NOT NULL DEFAULT '0',
 	created_at DATETIME NOT NULL DEFAULT now(),
@@ -1155,17 +1269,42 @@ CREATE TABLE chat_image_attachments (
 	size INTEGER NOT NULL,
 	storage_mode VARCHAR(8) NOT NULL,
 	object_key VARCHAR(768) NOT NULL,
-	is_direct_input BOOL NOT NULL DEFAULT 0,
+	is_direct_input BOOL NOT NULL DEFAULT '0',
 	created_at DATETIME NOT NULL DEFAULT now(),
 	PRIMARY KEY (id),
 	FOREIGN KEY(document_id) REFERENCES documents (id) ON DELETE CASCADE,
 	FOREIGN KEY(uploader_id) REFERENCES users (id) ON DELETE CASCADE,
 	FOREIGN KEY(message_id) REFERENCES chat_messages (id) ON DELETE CASCADE
 )CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
-CREATE INDEX ix_chat_image_attachments_object_key ON chat_image_attachments (object_key);
 CREATE INDEX ix_chat_image_attachments_document_id ON chat_image_attachments (document_id);
 CREATE INDEX ix_chat_image_attachments_message_id ON chat_image_attachments (message_id);
+CREATE INDEX ix_chat_image_attachments_object_key ON chat_image_attachments (object_key);
 CREATE INDEX ix_chat_image_attachments_uploader_id ON chat_image_attachments (uploader_id);
+
+
+CREATE TABLE chat_text_attachments (
+	id VARCHAR(36) NOT NULL,
+	document_id BIGINT UNSIGNED NOT NULL,
+	session_id BIGINT UNSIGNED NOT NULL,
+	uploader_id BIGINT UNSIGNED NOT NULL,
+	message_id BIGINT UNSIGNED,
+	filename VARCHAR(160) NOT NULL,
+	size INTEGER NOT NULL,
+	characters INTEGER NOT NULL,
+	`lines` INTEGER NOT NULL,
+	sha256 VARCHAR(64) NOT NULL,
+	content LONGTEXT NOT NULL,
+	created_at DATETIME NOT NULL DEFAULT now(),
+	PRIMARY KEY (id),
+	FOREIGN KEY(document_id) REFERENCES documents (id) ON DELETE CASCADE,
+	FOREIGN KEY(session_id) REFERENCES chat_sessions (id) ON DELETE CASCADE,
+	FOREIGN KEY(uploader_id) REFERENCES users (id) ON DELETE CASCADE,
+	FOREIGN KEY(message_id) REFERENCES chat_messages (id) ON DELETE CASCADE
+)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+CREATE INDEX ix_chat_text_attachments_document_id ON chat_text_attachments (document_id);
+CREATE INDEX ix_chat_text_attachments_message_id ON chat_text_attachments (message_id);
+CREATE INDEX ix_chat_text_attachments_session_id ON chat_text_attachments (session_id);
+CREATE INDEX ix_chat_text_attachments_uploader_id ON chat_text_attachments (uploader_id);
 
 
 CREATE TABLE agent_run_events (

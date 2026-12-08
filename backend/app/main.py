@@ -285,9 +285,20 @@ def _recover_expired_agent_runs() -> int:
     """Finish lost workers promptly instead of waiting for an SSE reconnect."""
     db = SessionLocal()
     try:
+        from app.services.model_call_accounting import recover_stale_model_call_records
+
         recovered = recover_expired_agent_runs(db)
         if recovered:
             logger.warning("agent_run_lease_recovered count=%s", recovered)
+        stale_calls = recover_stale_model_call_records(db)
+        if stale_calls.recovered_count:
+            logger.warning(
+                "stale_model_calls_recovered total=%s completed=%s abandoned=%s remaining=%s",
+                stale_calls.recovered_count,
+                stale_calls.completed_count,
+                stale_calls.abandoned_count,
+                stale_calls.remaining_running_count,
+            )
         return recovered
     except Exception:  # noqa: BLE001 - a later interval retries transient database failures.
         db.rollback()
@@ -369,8 +380,19 @@ async def lifespan(app: FastAPI):
             record_startup_stage("migrate_schema")
         db = SessionLocal()
         try:
+            from app.services.model_call_accounting import recover_stale_model_call_records
+
             recover_interrupted_agent_runs(db)
             pending_image_generation_ids = recover_pending_generations()
+            stale_calls = recover_stale_model_call_records(db, startup=True)
+            if stale_calls.recovered_count:
+                logger.warning(
+                    "startup_stale_model_calls_recovered total=%s completed=%s abandoned=%s remaining=%s",
+                    stale_calls.recovered_count,
+                    stale_calls.completed_count,
+                    stale_calls.abandoned_count,
+                    stale_calls.remaining_running_count,
+                )
             record_startup_stage("recover_jobs")
             backfill_official_deepseek_thinking_models(db)
             migrate_anthropic_thinking_models(db)

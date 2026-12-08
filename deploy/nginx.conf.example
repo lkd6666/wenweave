@@ -15,6 +15,10 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        # Preserve authoritative CDN real-IP and optional origin-verify headers.
+        proxy_set_header Ali-CDN-Real-IP $http_ali_cdn_real_ip;
+        proxy_set_header CF-Connecting-IP $http_cf_connecting_ip;
+        proxy_set_header X-CDN-Origin-Verify $http_x_cdn_origin_verify;
 
         proxy_buffering off;
         proxy_request_buffering off;
@@ -41,6 +45,10 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        # Preserve authoritative CDN real-IP and optional origin-verify headers.
+        proxy_set_header Ali-CDN-Real-IP $http_ali_cdn_real_ip;
+        proxy_set_header CF-Connecting-IP $http_cf_connecting_ip;
+        proxy_set_header X-CDN-Origin-Verify $http_x_cdn_origin_verify;
 
         # Agent SSE streams can run for up to 15 minutes.
         proxy_buffering off;

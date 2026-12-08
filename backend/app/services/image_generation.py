@@ -218,6 +218,15 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _current_origin_client_ip() -> str:
+    try:
+        from app.services.operation_logs import get_operation_request_metadata
+
+        return str(get_operation_request_metadata().client_ip or "")[:45]
+    except Exception:
+        return ""
+
+
 def _normalise_url(base_url: str, path: str) -> str:
     return urljoin(base_url.rstrip("/") + "/", path.lstrip("/"))
 
@@ -805,17 +814,9 @@ def create_generation(
     source_storage_mode: str = "",
     target_image_index: int = -1,
 ) -> ImageGeneration:
-    gate_name = "agent-admission"
-    gate = db.query(AppRuntimeLock).filter_by(name=gate_name)
-    if not gate.update({"name": gate_name}, synchronize_session=False):
-        raise HTTPException(status_code=503, detail="图片任务准入服务正在初始化")
-    settings = get_settings()
-    pending = db.query(ImageGeneration).filter(
-        ImageGeneration.status.in_((ImageGenerationStatus.PENDING, ImageGenerationStatus.RUNNING))
-    )
-    if (pending.count() >= max(1, settings.CHAT_AGENT_MAX_CONCURRENT_RUNS)
-        or pending.filter(ImageGeneration.user_id == user_id).count() >= max(1, settings.CHAT_AGENT_MAX_CONCURRENT_RUNS_PER_USER)):
-        raise HTTPException(status_code=429, detail="图片任务已达并发上限，请稍后重试", headers={"Retry-After": "5"})
+    from app.services.concurrency import require_image_generation_capacity
+
+    require_image_generation_capacity(db, user_id)
     generation = ImageGeneration(
         id=str(uuid4()),
         document_id=document_id,
@@ -838,6 +839,7 @@ def create_generation(
         source_storage_mode=source_storage_mode,
         target_image_index=target_image_index,
         direct_insert=direct_insert,
+        origin_client_ip=_current_origin_client_ip(),
         status=ImageGenerationStatus.PENDING,
     )
     db.add(generation)
@@ -876,7 +878,35 @@ async def run_generation(generation_id: str) -> None:
                 authorized_keys=document_image_keys(db, generation.document_id)
                 | ({generation.source_object_key} if generation.source_storage_mode == "oss" else set()),
             )
-        result = await _call_provider_with_timeout(generation.model, generation, source_data)
+        from app.models.model_call_record import ModelCallSource
+        from app.services.model_call_accounting import ModelCallTracker
+        is_edit_op = getattr(generation, "operation", ImageGenerationOperation.GENERATE) == ImageGenerationOperation.EDIT
+        img_model = generation.model
+        img_provider = img_model.provider if img_model is not None else None
+        call_tracker = ModelCallTracker(
+            model_id=int(generation.model_id),
+            model_kind="image",
+            user_id=int(generation.user_id),
+            document_id=int(generation.document_id),
+            provider_id=int(img_model.provider_id) if img_model is not None else None,
+            provider_name=img_provider.name if img_provider is not None else "",
+            provider_type=(
+                (img_provider.image_protocol or img_provider.provider_type.value)
+                if img_provider is not None else ""
+            ),
+            model_name=img_model.model_name if img_model is not None else "",
+            model_display_name=(img_model.display_name or img_model.model_name) if img_model is not None else "",
+            source=ModelCallSource.IMAGE_EDIT if is_edit_op else ModelCallSource.IMAGE_GENERATION,
+            source_id=generation.id,
+            is_stream=False,
+            client_ip=str(getattr(generation, "origin_client_ip", "") or ""),
+        )
+        try:
+            result = await _call_provider_with_timeout(generation.model, generation, source_data)
+        except BaseException as provider_exc:
+            call_tracker.fail(provider_exc)
+            raise
+        call_tracker.complete(result.usage if isinstance(result.usage, dict) and result.usage else None, http_status=200)
         generation = db.get(ImageGeneration, generation_id)
         if generation is None:
             return

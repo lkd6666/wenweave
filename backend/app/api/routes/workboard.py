@@ -12,7 +12,7 @@ from app.db.session import get_db
 from app.models.ai_model import AIModel
 from app.models.document import Document
 from app.models.document_version import DocumentVersion, DocumentVersionSource
-from app.models.model_call_record import ModelCallRecord
+from app.models.model_call_record import ModelCallRecord, ModelCallSource
 from app.models.user import User
 from app.schemas.workboard import (
     WorkboardModelRank,
@@ -70,6 +70,8 @@ def _token_values(row: object, *, prefix: str = "") -> WorkboardTokenStats:
 def _visible_calls(db: Session, current_user: User, start_at: datetime, end_at: datetime) -> SqlQuery:
     query = db.query(ModelCallRecord).join(AIModel, AIModel.id == ModelCallRecord.model_id)
     return accessible_models_query(query, current_user, require_enabled=False).filter(
+        ModelCallRecord.model_kind == "chat",
+        ModelCallRecord.source != ModelCallSource.CONNECTION_TEST,
         ModelCallRecord.started_at >= start_at,
         ModelCallRecord.started_at < end_at,
     )

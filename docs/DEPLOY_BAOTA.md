@@ -51,13 +51,15 @@ TRUSTED_PROXY_CIDRS=127.0.0.1/32
 
 `.env`、`backend/data/` 和 `backend/data/encryption.key` 是运行时私密文件。限制站点目录权限，且不要把它们下载、上传或提交到 Git。首次启动仅在用户表为空时创建上述管理员；首次登录后立即修改密码。
 
-对于 `CDN -> 雷池 -> 宝塔 Nginx -> Uvicorn` 链路，请在 `TRUSTED_PROXY_CIDRS` 中按照链路填写宝塔 Nginx 到 Uvicorn 的地址、雷池回源网段及 CDN 官方出口网段。例如：
+对于 `阿里云 DCDN -> 雷池 -> 宝塔 Nginx -> Uvicorn` 链路，因为 DCDN 公网回源节点庞大且动态变化，除在 `TRUSTED_PROXY_CIDRS` 填写宝塔 Nginx 与雷池回源网段外，推荐同时配置 `TRUSTED_CLIENT_IP_HEADERS`（优先读取 DCDN 专用真实 IP 头）与 `TRUSTED_PROXY_HOPS`（回落 `X-Forwarded-For` 时跳过 1 层动态 DCDN 节点）：
 
 ```dotenv
-TRUSTED_PROXY_CIDRS=127.0.0.1/32,172.18.0.0/16,198.51.100.0/24
+TRUSTED_PROXY_CIDRS=127.0.0.1/32,172.16.0.0/12
+TRUSTED_CLIENT_IP_HEADERS=Ali-CDN-Real-IP
+TRUSTED_PROXY_HOPS=1
 ```
 
-后端会在受信任的 `X-Forwarded-For` 链中从右向左跳过这些代理，以最左边的非代理 IP 作为操作日志的客户端 IP。用实际雷池回源网段和 CDN 官方 IP 段代替示例值，不要配置 `0.0.0.0/0`。需保证雷池将 CDN 传入的 `X-Forwarded-For` 继续透传到 Nginx；如果该头被丢弃，后端只能拿到 CDN/雷池 IP。
+也可登录管理后台，在 **「操作日志 → 真实 IP 诊断与配置」** 中实时查看后端收到的请求头并一键套用/热保存（无需重启）。务必在宝塔 Nginx 补充 `proxy_set_header Ali-CDN-Real-IP $http_ali_cdn_real_ip;`，并在雷池 WAF 站点设置中透传 `Ali-CDN-Real-IP` / `X-Forwarded-For`；同时在防火墙/雷池限制仅放行 DCDN 回源 IP，防止绕过 CDN 伪造请求头。不要将 `0.0.0.0/0` 加入 `TRUSTED_PROXY_CIDRS`。
 
 ### 启动 SearXNG 搜图服务
 

@@ -700,3 +700,196 @@ class AgentRunManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(renew_flags), 42)
         self.assertEqual(sum(renew_flags), 2)
         self.assertLessEqual(sum(renew_flags) / len(renew_flags), 0.1)
+
+    async def test_control_watch_retries_after_transient_db_error_and_renews_lease(self) -> None:
+        manager = AgentRunManager()
+        manager.lease_renew_interval_seconds = 10.0
+        live = manager.create("run-control-retry")
+        live.status = "running"
+        calls: list[bool] = []
+
+        def flaky_read_control(_run_id: str, *, renew_lease: bool = False):
+            calls.append(renew_lease)
+            if len(calls) == 1:
+                raise RuntimeError("transient mysql disconnect")
+            return (len(calls) >= 2, False)
+
+        async def no_wait(_delay: float) -> None:
+            return None
+
+        with (
+            patch.object(manager, "_read_control", side_effect=flaky_read_control),
+            patch.object(manager_module.asyncio, "sleep", side_effect=no_wait),
+            patch.object(manager_module, "monotonic", side_effect=[0.0, 11.0, 11.5]),
+        ):
+            await manager._watch_control("run-control-retry")
+
+        # Failed renewal must not advance last_lease_renewal, so retry renews immediately.
+        self.assertEqual(calls, [True, True])
+
+    async def test_late_mark_waiting_does_not_clobber_resumed_task(self) -> None:
+        manager = AgentRunManager()
+        old_task = asyncio.create_task(asyncio.sleep(10))
+        new_task = asyncio.create_task(asyncio.sleep(10))
+        new_watch = asyncio.create_task(asyncio.sleep(10))
+        try:
+            manager.set_task("run-fast-reply", old_task)
+            resumed = manager.prepare_resume("run-fast-reply")
+            resumed.task = new_task
+            resumed.started = True
+            resumed.status = "running"
+            resumed.cancel_watch_task = new_watch
+
+            await manager.mark_waiting("run-fast-reply", expected_task=old_task)
+
+            self.assertEqual(resumed.status, "running")
+            self.assertTrue(resumed.started)
+            self.assertIs(resumed.task, new_task)
+            self.assertFalse(new_watch.cancelled())
+        finally:
+            for item in (old_task, new_task, new_watch):
+                item.cancel()
+            await asyncio.gather(old_task, new_task, new_watch, return_exceptions=True)
+
+    async def test_answer_user_question_stamps_worker_lease_before_task_starts(self) -> None:
+        from types import SimpleNamespace
+        from app.api.routes import chat as chat_route
+        from app.models.ai_model import AIModel
+        from app.models.ai_provider import AIProvider, ProviderType
+        from app.models.app_runtime_lock import AppRuntimeLock
+        from app.models.chat_message import ChatMessage, MessageRole
+        from app.models.chat_session import ChatSession
+        from app.models.chat_user_question import ChatUserQuestion, ChatUserQuestionStatus
+        from app.models.document import Document
+        from app.models.user import User, UserRole
+        from app.schemas.chat import ChatUserQuestionAnswerRequest
+
+        manager = AgentRunManager()
+        now = datetime.now(timezone.utc)
+        with self.Session() as db:
+            user = User(
+                username="tester",
+                display_name="Tester",
+                password_hash="x",
+                role=UserRole.ADMIN,
+                is_active=True,
+                password_change_required=False,
+            )
+            provider = AIProvider(
+                name="Anthropic",
+                provider_type=ProviderType.ANTHROPIC,
+                base_url="https://api.anthropic.com",
+                api_key_encrypted="enc",
+            )
+            db.add(AppRuntimeLock(name="agent-admission"))
+            db.add_all([user, provider])
+            db.flush()
+            model = AIModel(
+                provider_id=provider.id,
+                model_name="claude-sonnet-5-5",
+                display_name="Claude",
+                is_enabled=True,
+            )
+            doc = Document(title="测试推文", owner_id=user.id, current_html="<p>hi</p>")
+            db.add_all([model, doc])
+            db.flush()
+            session = ChatSession(document_id=doc.id, title="默认会话")
+            db.add(session)
+            db.flush()
+            user_msg = ChatMessage(
+                document_id=doc.id,
+                session_id=session.id,
+                created_by_id=user.id,
+                role=MessageRole.USER,
+                content="要展开，而不是遮住",
+                html_before="<p>hi</p>",
+            )
+            db.add(user_msg)
+            db.flush()
+            run = AgentRun(
+                id="run-resume-lease",
+                document_id=doc.id,
+                session_id=session.id,
+                user_id=user.id,
+                user_message_id=user_msg.id,
+                client_request_id="client-resume-lease-1",
+                model_id=model.id,
+                status=AgentRunStatus.WAITING_FOR_INPUT,
+                owner_id="",
+                lease_expires_at=None,
+                heartbeat_at=now,
+            )
+            db.add(run)
+            db.flush()
+            question = ChatUserQuestion(
+                id="q-resume-lease",
+                run_id=run.id,
+                document_id=doc.id,
+                session_id=session.id,
+                user_id=user.id,
+                model_id=model.id,
+                tool_call_id="toolu_ask_1",
+                question_json=json.dumps(
+                    {
+                        "question": "是否展开？",
+                        "selection_mode": "single",
+                        "options": [{"id": "opt1", "label": "展开", "description": ""}],
+                    },
+                    ensure_ascii=False,
+                ),
+                status=ChatUserQuestionStatus.WAITING,
+                timeout_at=now + timedelta(minutes=2),
+                resume_messages_json=json.dumps([{"type": "human", "content": "要展开，而不是遮住"}], ensure_ascii=False),
+                completed_context_events_json="[]",
+                timeline_json="{}",
+                execution_context_json=json.dumps({"tool_protocol": "v2", "thinking_mode": "auto"}, ensure_ascii=False),
+            )
+            db.add(question)
+            db.commit()
+
+            scheduled_coros = []
+
+            def fake_create_task(coro):
+                scheduled_coros.append(coro)
+                return SimpleNamespace(done=lambda: False)
+
+            with (
+                patch.object(chat_route, "agent_run_manager", manager),
+                patch.object(manager_module, "SessionLocal", self.Session),
+                patch.object(chat_route, "build_chat_model", return_value=(object(), SimpleNamespace(to_dict=lambda: {}))),
+                patch.object(chat_route, "build_compaction_model", return_value=object()),
+                patch.object(chat_route.asyncio, "create_task", side_effect=fake_create_task),
+            ):
+                await chat_route.answer_chat_user_question(
+                    document_id=doc.id,
+                    run_id=run.id,
+                    question_id=question.id,
+                    payload=ChatUserQuestionAnswerRequest(
+                        action="select",
+                        option_ids=["opt1"],
+                        client_request_id="req-lease-1",
+                    ),
+                    current_user=user,
+                    db=db,
+                )
+
+            for coro in scheduled_coros:
+                coro.close()
+
+            db.expire_all()
+            refreshed = db.get(AgentRun, run.id)
+            assert refreshed is not None
+            self.assertEqual(refreshed.status, AgentRunStatus.PENDING)
+            self.assertEqual(refreshed.owner_id, manager.worker_id)
+            self.assertIsNotNone(refreshed.lease_expires_at)
+            # An immediate SSE reconnect or recovery sweep before _execute_agent_run starts must NOT kill the run.
+            self.assertFalse(chat_route._run_lease_expired(refreshed))
+            self.assertEqual(recover_expired_agent_runs(db), 0)
+
+            with patch.object(manager_module, "SessionLocal", self.Session):
+                claimed = manager._claim_started(run.id)
+            self.assertIs(claimed, False)
+            db.expire_all()
+            claimed_run = db.get(AgentRun, run.id)
+            assert claimed_run is not None
+            self.assertEqual(claimed_run.status, AgentRunStatus.RUNNING)

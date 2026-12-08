@@ -83,13 +83,15 @@ TRUSTED_PROXY_CIDRS=127.0.0.1/32
 
 下一步创建虚拟环境后，再生成随机密钥填入 `.env`。首次启动只会在用户表为空时创建管理员，首次登录后应立即修改密码。`.env` 和 `/var/lib/yibanpaiban/data` 均为私密运行时数据，不应提交、复制进新发布包或提供给其他人。
 
-如果公网链路是 `CDN -> 雷池 -> Nginx -> Uvicorn`，后端可以自行从 `X-Forwarded-For` 还原客户端 IP，但必须将整个代理链上的节点受限地列入信任网段。例如 Nginx 代理到本机 Uvicorn，雷池位于 Docker `172.18.0.0/16`，CDN 的官方出口网段为 `198.51.100.0/24` 时：
+如果公网链路是 `阿里云 DCDN -> 雷池 -> Nginx -> Uvicorn`，由于 CDN 回源节点 IP 动态变化难以穷举，可在 `TRUSTED_PROXY_CIDRS` 仅填写 Nginx 与雷池容器/回源网段，并配合 `TRUSTED_CLIENT_IP_HEADERS` 与 `TRUSTED_PROXY_HOPS`：
 
 ```dotenv
-TRUSTED_PROXY_CIDRS=127.0.0.1/32,172.18.0.0/16,198.51.100.0/24
+TRUSTED_PROXY_CIDRS=127.0.0.1/32,172.16.0.0/12
+TRUSTED_CLIENT_IP_HEADERS=Ali-CDN-Real-IP
+TRUSTED_PROXY_HOPS=1
 ```
 
-代码会从右向左跳过 Nginx、雷池和 CDN，记录第一个非可信地址（即访客 IP）。实际部署中必须以雷池容器/回源网段和 CDN 官方 IP 段替换示例值，不要使用 `0.0.0.0/0`。同时需确认雷池未丢弃 `X-Forwarded-For`；若 CDN 未传入访客地址，后端无法从 CDN IP 反推出真实访客。
+后端会先校验直连 TCP 来源属于 `TRUSTED_PROXY_CIDRS`，再按顺序读取 `TRUSTED_CLIENT_IP_HEADERS`（如 `Ali-CDN-Real-IP`）；若该头缺失，则在 `X-Forwarded-For` 中从右向左跳过受信任代理后再额外跳过 `TRUSTED_PROXY_HOPS` 个上游 CDN 跳数。也可在管理后台 **「操作日志 → 真实 IP 诊断与配置」** 中在线诊断并热生效。不要使用 `0.0.0.0/0`，并务必在防火墙/雷池限制仅放行 CDN 回源流量，避免绕过 CDN 伪造请求头。
 
 ### 启动 SearXNG 搜图服务
 

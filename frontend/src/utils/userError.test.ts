@@ -126,6 +126,23 @@ describe('splitAssistantFailureContent', () => {
     expect(standalone.failureMessage).toBe('Agent 执行失败: Connection error.')
   })
 
+  it('extracts standalone and trailing worker lease timeout notices and classifies them as service errors', () => {
+    const raw = 'Agent 工作进程心跳已超时，未完成的操作已停止；请重新执行本轮操作。'
+    const standalone = splitAssistantFailureContent(raw)
+    expect(standalone.bodyContent).toBe('')
+    expect(standalone.failureMessage).toBe(raw)
+
+    const trailing = splitAssistantFailureContent(`已先完成开头调整。\n\n${raw}`)
+    expect(trailing.bodyContent).toBe('已先完成开头调整。')
+    expect(trailing.failureMessage).toBe(raw)
+
+    const formatted = formatUserError(raw, { context: 'chat' })
+    expect(formatted.category).toBe('service')
+    expect(formatted.isUpstream).toBe(false)
+    expect(formatted.suggestSwitchModel).toBe(false)
+    expect(formatted.title).toBe('任务心跳超时已中断')
+  })
+
   it('leaves normal assistant replies untouched', () => {
     const normal = splitAssistantFailureContent('已完成全文排版优化。')
     expect(normal.bodyContent).toBe('已完成全文排版优化。')

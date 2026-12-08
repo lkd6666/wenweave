@@ -18,6 +18,12 @@ from app.models.chat_user_question import ChatUserQuestion
 from app.models.app_runtime_lock import AppRuntimeLock
 from app.models.app_branding import AppBranding
 from app.models.article_typography_settings import ArticleTypographySettings
+from app.models.client_ip_settings import ClientIpSettings
+from app.models.concurrency_settings import (
+    ConcurrencySettings,
+    GroupConcurrencyRule,
+    UserConcurrencyRule,
+)
 from app.models.schema_migration import SchemaMigration
 from app.models.chat_session import (
     ChatSession,
@@ -67,6 +73,10 @@ __all__ = [
     "AppRuntimeLock",
     "AppBranding",
     "ArticleTypographySettings",
+    "ClientIpSettings",
+    "ConcurrencySettings",
+    "GroupConcurrencyRule",
+    "UserConcurrencyRule",
     "SchemaMigration",
     "ChatSession",
     "ChatSessionMemory",

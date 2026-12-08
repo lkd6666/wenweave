@@ -1489,6 +1489,8 @@ def migrate_schema() -> None:
                 "cancel_requested_at": "DATETIME",
                 "worker_pid": "INTEGER",
                 "last_phase": "TEXT NOT NULL DEFAULT ''",
+                "priority": "INTEGER NOT NULL DEFAULT 50",
+                "model_id": "INTEGER",
                 "last_progress_at": "DATETIME",
                 "event_sequence": "INTEGER NOT NULL DEFAULT 0",
             }
@@ -1500,6 +1502,8 @@ def migrate_schema() -> None:
                 "cancel_requested_at": "DATETIME(6) NULL",
                 "worker_pid": "INT NULL",
                 "last_phase": "VARCHAR(64) NOT NULL DEFAULT ''",
+                "priority": "INT NOT NULL DEFAULT 50",
+                "model_id": "BIGINT UNSIGNED NULL",
                 "last_progress_at": "DATETIME(6) NULL",
                 "event_sequence": "INT NOT NULL DEFAULT 0",
             }
@@ -1554,11 +1558,95 @@ def migrate_schema() -> None:
         if "ix_agent_runs_status_lease" not in run_indexes:
             connection.execute(text("CREATE INDEX ix_agent_runs_status_lease ON agent_runs (status, lease_expires_at)"))
 
+        if inspector.has_table("image_generations"):
+            img_gen_columns = {
+                column["name"] for column in inspect(connection).get_columns("image_generations")
+            }
+            if "origin_client_ip" not in img_gen_columns:
+                definition = "TEXT NOT NULL DEFAULT ''" if is_sqlite else "VARCHAR(45) NOT NULL DEFAULT ''"
+                connection.execute(text(f"ALTER TABLE image_generations ADD COLUMN origin_client_ip {definition}"))
+
         if inspector.has_table("model_call_records"):
             model_call_columns = {
                 column["name"]: column for column in inspect(connection).get_columns("model_call_records")
             }
+            mc_new_columns = (
+                {
+                    "model_kind": "TEXT NOT NULL DEFAULT 'chat'",
+                    "provider_id": "INTEGER",
+                    "provider_name": "TEXT NOT NULL DEFAULT ''",
+                    "provider_type": "TEXT NOT NULL DEFAULT ''",
+                    "model_name": "TEXT NOT NULL DEFAULT ''",
+                    "model_display_name": "TEXT NOT NULL DEFAULT ''",
+                    "username": "TEXT NOT NULL DEFAULT ''",
+                    "user_display_name": "TEXT NOT NULL DEFAULT ''",
+                    "document_id": "INTEGER",
+                    "document_title": "TEXT NOT NULL DEFAULT ''",
+                    "reasoning_effort": "TEXT NOT NULL DEFAULT ''",
+                    "endpoint": "TEXT NOT NULL DEFAULT ''",
+                    "is_stream": "INTEGER NOT NULL DEFAULT 0",
+                    "client_ip": "TEXT NOT NULL DEFAULT ''",
+                    "ip_region": "TEXT NOT NULL DEFAULT ''",
+                    "http_status": "INTEGER",
+                    "reasoning_tokens": "INTEGER",
+                    "first_token_ms": "INTEGER",
+                    "duration_ms": "INTEGER",
+                    "output_tps": "REAL",
+                    "attempt": "INTEGER NOT NULL DEFAULT 1",
+                    "turn": "INTEGER",
+                    "request_id": "TEXT NOT NULL DEFAULT ''",
+                }
+                if is_sqlite
+                else {
+                    "model_kind": "VARCHAR(16) NOT NULL DEFAULT 'chat'",
+                    "provider_id": "BIGINT UNSIGNED NULL",
+                    "provider_name": "VARCHAR(128) NOT NULL DEFAULT ''",
+                    "provider_type": "VARCHAR(48) NOT NULL DEFAULT ''",
+                    "model_name": "VARCHAR(256) NOT NULL DEFAULT ''",
+                    "model_display_name": "VARCHAR(256) NOT NULL DEFAULT ''",
+                    "username": "VARCHAR(64) NOT NULL DEFAULT ''",
+                    "user_display_name": "VARCHAR(64) NOT NULL DEFAULT ''",
+                    "document_id": "BIGINT UNSIGNED NULL",
+                    "document_title": "VARCHAR(256) NOT NULL DEFAULT ''",
+                    "reasoning_effort": "VARCHAR(24) NOT NULL DEFAULT ''",
+                    "endpoint": "VARCHAR(256) NOT NULL DEFAULT ''",
+                    "is_stream": "TINYINT(1) NOT NULL DEFAULT 0",
+                    "client_ip": "VARCHAR(45) NOT NULL DEFAULT ''",
+                    "ip_region": "VARCHAR(128) NOT NULL DEFAULT ''",
+                    "http_status": "INT NULL",
+                    "reasoning_tokens": "INT NULL",
+                    "first_token_ms": "INT NULL",
+                    "duration_ms": "INT NULL",
+                    "output_tps": "DOUBLE NULL",
+                    "attempt": "INT NOT NULL DEFAULT 1",
+                    "turn": "INT NULL",
+                    "request_id": "VARCHAR(128) NOT NULL DEFAULT ''",
+                }
+            )
+            for col_name, col_def in mc_new_columns.items():
+                if col_name not in model_call_columns:
+                    connection.execute(text(f"ALTER TABLE model_call_records ADD COLUMN {col_name} {col_def}"))
             if not is_sqlite:
+                source_column = model_call_columns.get("source")
+                source_values = set(getattr(source_column["type"], "enums", ()) if source_column else ())
+                required_source_values = {
+                    "agent",
+                    "agent_context_compaction",
+                    "agent_runtime_compaction",
+                    "theme_generation",
+                    "template_generation",
+                    "image_generation",
+                    "image_edit",
+                    "connection_test",
+                }
+                if not required_source_values.issubset(source_values):
+                    source_enum_def = ", ".join(f"'{value}'" for value in sorted(required_source_values))
+                    connection.execute(
+                        text(
+                            "ALTER TABLE model_call_records MODIFY COLUMN "
+                            f"source ENUM({source_enum_def}) NOT NULL"
+                        )
+                    )
                 status_column = model_call_columns.get("status")
                 status_values = set(getattr(status_column["type"], "enums", ()) if status_column else ())
                 required_status_values = {"running", "completed", "failed", "cancelled", "abandoned"}
@@ -1573,6 +1661,46 @@ def migrate_schema() -> None:
                 finished_column = model_call_columns.get("finished_at")
                 if finished_column is not None and not bool(finished_column.get("nullable", False)):
                     connection.execute(text("ALTER TABLE model_call_records MODIFY COLUMN finished_at DATETIME(6) NULL"))
+                err_column = model_call_columns.get("error_message")
+                err_length = getattr(err_column["type"], "length", None) if err_column else None
+                if isinstance(err_length, int) and err_length < 2048:
+                    connection.execute(
+                        text("ALTER TABLE model_call_records MODIFY COLUMN error_message VARCHAR(2048) NOT NULL DEFAULT ''")
+                    )
+            mc_indexes = {index["name"] for index in inspect(connection).get_indexes("model_call_records")}
+            for idx_name, idx_cols in (
+                ("ix_model_call_records_started_at", "started_at"),
+                ("ix_model_call_records_status_started", "status, started_at"),
+                ("ix_model_call_records_provider_started", "provider_id, started_at"),
+                ("ix_model_call_records_document_started", "document_id, started_at"),
+                ("ix_model_call_records_client_ip", "client_ip"),
+            ):
+                if idx_name not in mc_indexes:
+                    connection.execute(text(f"CREATE INDEX {idx_name} ON model_call_records ({idx_cols})"))
+
+        if inspector.has_table("client_ip_settings"):
+            ip_cols = {col["name"] for col in inspector.get_columns("client_ip_settings")}
+            ip_new_cols = {
+                "client_ip_mode": "VARCHAR(16) NOT NULL DEFAULT 'proxy'",
+                "xff_fallback": "VARCHAR(24) NOT NULL DEFAULT 'right_untrusted'",
+                "trusted_cdn_proxies": "VARCHAR(2048) NOT NULL DEFAULT ''",
+                "cdn_origin_verify_token_encrypted": (
+                    "TEXT NOT NULL DEFAULT ''" if is_sqlite else "TEXT NULL"
+                ),
+            }
+            for col_name, col_def in ip_new_cols.items():
+                if col_name not in ip_cols:
+                    connection.execute(text(f"ALTER TABLE client_ip_settings ADD COLUMN {col_name} {col_def}"))
+            if not is_sqlite and "cdn_origin_verify_token_encrypted" not in ip_cols:
+                connection.execute(
+                    text(
+                        "UPDATE client_ip_settings SET cdn_origin_verify_token_encrypted = '' "
+                        "WHERE cdn_origin_verify_token_encrypted IS NULL"
+                    )
+                )
+                connection.execute(
+                    text("ALTER TABLE client_ip_settings MODIFY COLUMN cdn_origin_verify_token_encrypted TEXT NOT NULL")
+                )
 
         # Preserve prior document-level automatic summaries only for the
         # backfilled initial conversation. New code never reads this legacy

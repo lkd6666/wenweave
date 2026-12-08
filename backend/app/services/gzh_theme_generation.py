@@ -605,6 +605,13 @@ async def _ask_json_prompt(
         user_id=generation.user_id,
         source=ModelCallSource.THEME_GENERATION,
         source_id=generation.id,
+        provider_id=model.provider_id,
+        provider_name=model.provider.name if model.provider else "",
+        provider_type=model.provider.provider_type.value if model.provider else "",
+        model_name=model.model_name,
+        model_display_name=model.display_name,
+        reasoning_effort="off",
+        is_stream=False,
     )
     return _parse_json_object(_model_text(response), "主题生成阶段结果")
 

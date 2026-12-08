@@ -1,10 +1,13 @@
 """Shared, privacy-safe operation auditing helpers."""
 from __future__ import annotations
 
+import hmac
 import ipaddress
 import json
 import logging
 import re
+import threading
+import time
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, replace
 from typing import Any, Iterable
@@ -15,11 +18,13 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.core.config import get_settings
+from app.core.crypto import decrypt_secret
 from app.core.security import decode_bearer_token, decode_refresh_token
 from app.db.session import SessionLocal
 from app.models.ai_model import AIModel
 from app.models.ai_provider import AIProvider
 from app.models.chat_session import ChatSession
+from app.models.client_ip_settings import ClientIpSettings
 from app.models.document import Document
 from app.models.document_group import DocumentGroup
 from app.models.gzh_theme import GzhTheme
@@ -115,6 +120,191 @@ def _parse_ip(value: str | None) -> str:
     return str(parsed)
 
 
+_CLIENT_IP_POLICY_TTL_SECONDS = 10.0
+_VALID_HEADER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+_DISALLOWED_IP_HEADERS = frozenset({
+    "host",
+    "authorization",
+    "cookie",
+    "user-agent",
+    "content-type",
+    "content-length",
+    "x-cdn-origin-verify",
+})
+_CDN_ORIGIN_VERIFY_HEADER = "x-cdn-origin-verify"
+_DEFAULT_CDN_ONLY_HEADERS = ("ali-cdn-real-ip", "cf-connecting-ip")
+_ALLOWED_CDN_ONLY_HEADERS = frozenset({
+    "ali-cdn-real-ip",
+    "cf-connecting-ip",
+    "eo-connecting-ip",
+    "true-client-ip",
+})
+_DIAGNOSTIC_IP_HEADERS = (
+    "ali-cdn-real-ip",
+    "cf-connecting-ip",
+    "true-client-ip",
+    "eo-connecting-ip",
+    "x-real-ip",
+    "x-forwarded-for",
+    "x-original-forwarded-for",
+)
+
+
+@dataclass(frozen=True)
+class _ClientIpPolicy:
+    source: str
+    mode: str
+    proxy_cidrs: tuple[str, ...]
+    cdn_cidrs: tuple[str, ...]
+    headers: tuple[str, ...]
+    hops: int
+    xff_fallback: str
+    verify_token: str
+
+
+_client_ip_policy_lock = threading.Lock()
+# Cache only the DB override row (None when override is disabled or table unavailable)
+# so runtime mutations to Settings (e.g. tests patching TRUSTED_PROXY_CIDRS) apply immediately.
+_client_ip_policy_cache: tuple[float, _ClientIpPolicy | None] | None = None
+
+
+def invalidate_client_ip_settings_cache() -> None:
+    global _client_ip_policy_cache
+    with _client_ip_policy_lock:
+        _client_ip_policy_cache = None
+
+
+def parse_trusted_proxy_cidrs(raw: str, *, strict: bool = False) -> list[str]:
+    result: list[str] = []
+    seen: set[str] = set()
+    for part in re.split(r"[,;\s]+", raw or ""):
+        item = part.strip()
+        if not item:
+            continue
+        try:
+            network = ipaddress.ip_network(item, strict=False)
+        except ValueError as exc:
+            if strict:
+                raise ValueError(f"无效的代理 IP/CIDR：{item}") from exc
+            logger.warning("Ignoring invalid TRUSTED_PROXY_CIDRS entry: %s", item)
+            continue
+        if strict and network.prefixlen == 0:
+            raise ValueError(f"出于安全原因，禁止将全网段 {item} 加入受信任代理")
+        normalized = str(network)
+        if normalized not in seen:
+            seen.add(normalized)
+            result.append(normalized)
+    return result
+
+
+def parse_trusted_client_ip_headers(raw: str, *, strict: bool = False) -> list[str]:
+    result: list[str] = []
+    seen: set[str] = set()
+    for part in re.split(r"[,;\s]+", raw or ""):
+        item = part.strip().lower()
+        if not item:
+            continue
+        if not _VALID_HEADER_NAME_RE.fullmatch(item) or item in _DISALLOWED_IP_HEADERS:
+            if strict:
+                raise ValueError(f"无效的请求头名称：{part.strip()}")
+            logger.warning("Ignoring invalid TRUSTED_CLIENT_IP_HEADERS entry: %s", part.strip())
+            continue
+        if item not in seen:
+            seen.add(item)
+            result.append(item)
+    return result
+
+
+def get_client_ip_settings_row(db: Session) -> ClientIpSettings | None:
+    return db.get(ClientIpSettings, 1)
+
+
+def _normalise_client_ip_mode(raw: str | None) -> str:
+    return "cdn" if str(raw or "").strip().lower() == "cdn" else "proxy"
+
+
+def _normalise_xff_fallback(raw: str | None) -> str:
+    return "leftmost" if str(raw or "").strip().lower() == "leftmost" else "right_untrusted"
+
+
+def _decrypt_optional_token(encrypted: str | None) -> str:
+    raw = str(encrypted or "").strip()
+    if not raw:
+        return ""
+    try:
+        return str(decrypt_secret(raw) or "").strip()
+    except Exception:
+        logger.warning("Failed to decrypt stored CDN origin verify token")
+        return ""
+
+
+def _authoritative_cdn_headers(headers: Iterable[str]) -> tuple[str, ...]:
+    selected = tuple(h for h in headers if h in _ALLOWED_CDN_ONLY_HEADERS)
+    return selected or _DEFAULT_CDN_ONLY_HEADERS
+
+
+def _env_client_ip_policy() -> _ClientIpPolicy:
+    settings = get_settings()
+    mode = _normalise_client_ip_mode(getattr(settings, "CLIENT_IP_MODE", "proxy"))
+    proxy_cidrs = tuple(settings.trusted_proxy_cidrs_list)
+    cdn_cidrs = tuple(parse_trusted_proxy_cidrs(str(getattr(settings, "TRUSTED_CDN_PROXIES", "") or ""), strict=False))
+    headers = tuple(parse_trusted_client_ip_headers(settings.TRUSTED_CLIENT_IP_HEADERS, strict=False))
+    hops = max(0, min(10, int(getattr(settings, "TRUSTED_PROXY_HOPS", 0) or 0)))
+    xff_fallback = _normalise_xff_fallback(getattr(settings, "CLIENT_IP_XFF_FALLBACK", "right_untrusted"))
+    verify_token = str(getattr(settings, "CDN_ORIGIN_VERIFY_TOKEN", "") or "").strip()
+    return _ClientIpPolicy(
+        source="env",
+        mode=mode,
+        proxy_cidrs=proxy_cidrs,
+        cdn_cidrs=cdn_cidrs,
+        headers=headers,
+        hops=hops,
+        xff_fallback=xff_fallback,
+        verify_token=verify_token,
+    )
+
+
+def _load_effective_client_ip_policy() -> _ClientIpPolicy:
+    global _client_ip_policy_cache
+    now = time.monotonic()
+    with _client_ip_policy_lock:
+        cached = _client_ip_policy_cache
+    if cached is not None and cached[0] > now:
+        if cached[1] is not None:
+            return cached[1]
+        return _env_client_ip_policy()
+    override: _ClientIpPolicy | None = None
+    db: Session | None = None
+    try:
+        db = SessionLocal()
+        row = db.get(ClientIpSettings, 1)
+        if row is not None and row.override_enabled:
+            override = _ClientIpPolicy(
+                source="database",
+                mode=_normalise_client_ip_mode(getattr(row, "client_ip_mode", "proxy")),
+                proxy_cidrs=tuple(parse_trusted_proxy_cidrs(row.trusted_proxy_cidrs, strict=False)),
+                cdn_cidrs=tuple(parse_trusted_proxy_cidrs(getattr(row, "trusted_cdn_proxies", "") or "", strict=False)),
+                headers=tuple(parse_trusted_client_ip_headers(row.trusted_client_ip_headers, strict=False)),
+                hops=max(0, min(10, int(row.trusted_proxy_hops or 0))),
+                xff_fallback=_normalise_xff_fallback(getattr(row, "xff_fallback", "right_untrusted")),
+                verify_token=_decrypt_optional_token(getattr(row, "cdn_origin_verify_token_encrypted", "")),
+            )
+    except Exception:
+        # Never break request logging when DB is unavailable or uninitialized (e.g. unit tests).
+        pass
+    finally:
+        if db is not None:
+            try:
+                db.close()
+            except Exception:
+                pass
+    with _client_ip_policy_lock:
+        _client_ip_policy_cache = (now + _CLIENT_IP_POLICY_TTL_SECONDS, override)
+    if override is not None:
+        return override
+    return _env_client_ip_policy()
+
+
 def _trusted_proxy_networks(cidrs: Iterable[str] | None = None) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
     networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
     for cidr in cidrs if cidrs is not None else get_settings().trusted_proxy_cidrs_list:
@@ -133,33 +323,295 @@ def _is_trusted_proxy(address: str, networks: Iterable[ipaddress.IPv4Network | i
     return any(parsed.version == network.version and parsed in network for network in networks)
 
 
+def _extract_header_ip(raw_value: str) -> str:
+    for item in (raw_value or "").split(","):
+        parsed = _parse_ip(item)
+        if parsed:
+            return parsed
+    return ""
+
+
 def _proxy_chain_client(
-    addresses: list[str], peer: str, networks: Iterable[ipaddress.IPv4Network | ipaddress.IPv6Network]
-) -> str:
-    for address in reversed([*addresses, peer]):
-        if not _is_trusted_proxy(address, networks):
-            return address
-    return peer
+    addresses: list[str],
+    peer: str,
+    networks: Iterable[ipaddress.IPv4Network | ipaddress.IPv6Network],
+    extra_hops: int = 0,
+) -> tuple[str, str]:
+    chain = [*addresses, peer]
+    last_untrusted_index = -1
+    for index in range(len(chain) - 1, -1, -1):
+        if not _is_trusted_proxy(chain[index], networks):
+            last_untrusted_index = index
+            break
+    if last_untrusted_index < 0:
+        return peer, "peer(all_trusted)"
+    remaining = chain[: last_untrusted_index + 1]
+    hops = max(0, int(extra_hops or 0))
+    if hops > 0 and len(remaining) > 1:
+        skipped = min(hops, len(remaining) - 1)
+        return remaining[len(remaining) - 1 - skipped], f"x-forwarded-for(hops={skipped})"
+    if last_untrusted_index == len(chain) - 1:
+        return peer, "peer"
+    return remaining[-1], "x-forwarded-for"
 
 
-def resolve_client_ip(request: Request, trusted_proxy_cidrs: Iterable[str] | None = None) -> str:
-    """Resolve the user IP without trusting client-supplied proxy headers.
+def _resolve_client_ip_detail(
+    request: Request,
+    trusted_proxy_cidrs: Iterable[str] | None = None,
+    *,
+    trusted_client_ip_headers: Iterable[str] | None = None,
+    trusted_proxy_hops: int | None = None,
+    client_ip_mode: str | None = None,
+    trusted_cdn_proxies: Iterable[str] | None = None,
+    cdn_origin_verify_token: str | None = None,
+    xff_fallback: str | None = None,
+) -> dict[str, Any]:
+    explicit = (
+        trusted_proxy_cidrs is not None
+        or trusted_client_ip_headers is not None
+        or trusted_proxy_hops is not None
+        or client_ip_mode is not None
+        or trusted_cdn_proxies is not None
+        or cdn_origin_verify_token is not None
+        or xff_fallback is not None
+    )
+    if explicit:
+        policy = _ClientIpPolicy(
+            source="explicit",
+            mode=_normalise_client_ip_mode(client_ip_mode),
+            proxy_cidrs=tuple(item.strip() for item in (trusted_proxy_cidrs or ()) if str(item).strip()),
+            cdn_cidrs=tuple(item.strip() for item in (trusted_cdn_proxies or ()) if str(item).strip()),
+            headers=tuple(
+                parse_trusted_client_ip_headers(
+                    ",".join(str(item) for item in (trusted_client_ip_headers or ())),
+                    strict=False,
+                )
+            ),
+            hops=max(0, min(10, int(trusted_proxy_hops or 0))),
+            xff_fallback=_normalise_xff_fallback(xff_fallback),
+            verify_token=str(cdn_origin_verify_token or "").strip(),
+        )
+    else:
+        policy = _load_effective_client_ip_policy()
 
-    Forwarded headers are considered only when the direct TCP peer belongs to
-    ``TRUSTED_PROXY_CIDRS``. The proxy chain is traversed right-to-left so an
-    attacker-provided left-most X-Forwarded-For value cannot override the
-    address appended by a trusted reverse proxy.
-    """
+    provided_verify = request.headers.get(_CDN_ORIGIN_VERIFY_HEADER, "").strip()
+    verify_present = bool(provided_verify)
+    verify_matched = bool(
+        policy.verify_token and provided_verify and hmac.compare_digest(policy.verify_token, provided_verify)
+    )
+    base_detail: dict[str, Any] = {
+        "effective_source": policy.source,
+        "effective_client_ip_mode": policy.mode,
+        "effective_trusted_proxy_cidrs": list(policy.proxy_cidrs),
+        "effective_trusted_cdn_proxies": list(policy.cdn_cidrs),
+        "effective_trusted_client_ip_headers": list(
+            _authoritative_cdn_headers(policy.headers) if policy.mode == "cdn" else policy.headers
+        ),
+        "effective_trusted_proxy_hops": policy.hops,
+        "effective_xff_fallback": policy.xff_fallback,
+        "effective_cdn_origin_verify_configured": bool(policy.verify_token),
+        "cdn_origin_verify_present": verify_present,
+        "cdn_origin_verify_matched": verify_matched,
+    }
+
     peer = _parse_ip(request.client.host if request.client else "")
     if not peer:
-        return ""
-    networks = _trusted_proxy_networks(trusted_proxy_cidrs)
-    if not networks or not _is_trusted_proxy(peer, networks):
-        return peer
+        return {**base_detail, "peer_ip": "", "peer_trusted": False, "resolved_ip": "", "matched_source": "empty"}
+
+    # Direct-CDN mode (mirrors xuankenew SecurityRequest CLIENT_IP_MODE=cdn):
+    # verify via official CDN origin CIDRs or static X-CDN-Origin-Verify header,
+    # and accept ONLY authoritative CDN client IP headers (never generic X-Real-IP / XFF).
+    if policy.mode == "cdn":
+        cdn_networks = _trusted_proxy_networks(policy.cdn_cidrs)
+        cdn_trusted = bool((cdn_networks and _is_trusted_proxy(peer, cdn_networks)) or verify_matched)
+        if not cdn_trusted:
+            return {
+                **base_detail,
+                "peer_ip": peer,
+                "peer_trusted": False,
+                "resolved_ip": peer,
+                "matched_source": "peer(untrusted_cdn)",
+            }
+        for header_name in _authoritative_cdn_headers(policy.headers):
+            candidate = _extract_header_ip(request.headers.get(header_name, ""))
+            if candidate:
+                suffix = "(origin_verify)" if verify_matched else "(cdn_cidr)"
+                return {
+                    **base_detail,
+                    "peer_ip": peer,
+                    "peer_trusted": True,
+                    "resolved_ip": candidate,
+                    "matched_source": f"header:{header_name}{suffix}",
+                }
+        return {
+            **base_detail,
+            "peer_ip": peer,
+            "peer_trusted": True,
+            "resolved_ip": peer,
+            "matched_source": "peer(cdn_header_missing)",
+        }
+
+    # Reverse-proxy mode (default, e.g. DCDN -> SafeLine WAF -> Nginx -> Uvicorn).
+    proxy_networks = _trusted_proxy_networks(policy.proxy_cidrs)
+    proxy_trusted = bool(proxy_networks and _is_trusted_proxy(peer, proxy_networks))
+    if not proxy_trusted:
+        # Even when peer is outside TRUSTED_PROXY_CIDRS (e.g. DCDN direct pull or
+        # Uvicorn --proxy-headers rewriting client.host to the DCDN node IP), a
+        # matching static X-CDN-Origin-Verify secret authorizes authoritative CDN headers.
+        if verify_matched:
+            for header_name in _authoritative_cdn_headers(policy.headers):
+                candidate = _extract_header_ip(request.headers.get(header_name, ""))
+                if candidate:
+                    return {
+                        **base_detail,
+                        "peer_ip": peer,
+                        "peer_trusted": True,
+                        "resolved_ip": candidate,
+                        "matched_source": f"header:{header_name}(origin_verify)",
+                    }
+            return {
+                **base_detail,
+                "peer_ip": peer,
+                "peer_trusted": True,
+                "resolved_ip": peer,
+                "matched_source": "peer(cdn_header_missing)",
+            }
+        return {
+            **base_detail,
+            "peer_ip": peer,
+            "peer_trusted": False,
+            "resolved_ip": peer,
+            "matched_source": "peer(untrusted)",
+        }
+
+    for header_name in policy.headers:
+        candidate = _extract_header_ip(request.headers.get(header_name, ""))
+        if candidate:
+            return {
+                **base_detail,
+                "peer_ip": peer,
+                "peer_trusted": True,
+                "resolved_ip": candidate,
+                "matched_source": f"header:{header_name}",
+            }
 
     forwarded_for = [_parse_ip(item) for item in request.headers.get("x-forwarded-for", "").split(",")]
     forwarded_for = [item for item in forwarded_for if item]
-    return _proxy_chain_client(forwarded_for, peer, networks)
+    if policy.xff_fallback == "leftmost" and forwarded_for:
+        return {
+            **base_detail,
+            "peer_ip": peer,
+            "peer_trusted": True,
+            "resolved_ip": forwarded_for[0],
+            "matched_source": "x-forwarded-for(leftmost)",
+        }
+    resolved, matched_source = _proxy_chain_client(forwarded_for, peer, proxy_networks, extra_hops=policy.hops)
+    return {
+        **base_detail,
+        "peer_ip": peer,
+        "peer_trusted": True,
+        "resolved_ip": resolved,
+        "matched_source": matched_source,
+    }
+
+
+def resolve_client_ip(
+    request: Request,
+    trusted_proxy_cidrs: Iterable[str] | None = None,
+    *,
+    trusted_client_ip_headers: Iterable[str] | None = None,
+    trusted_proxy_hops: int | None = None,
+    client_ip_mode: str | None = None,
+    trusted_cdn_proxies: Iterable[str] | None = None,
+    cdn_origin_verify_token: str | None = None,
+    xff_fallback: str | None = None,
+) -> str:
+    """Resolve the user IP without trusting attacker-controlled proxy headers."""
+    return str(
+        _resolve_client_ip_detail(
+            request,
+            trusted_proxy_cidrs,
+            trusted_client_ip_headers=trusted_client_ip_headers,
+            trusted_proxy_hops=trusted_proxy_hops,
+            client_ip_mode=client_ip_mode,
+            trusted_cdn_proxies=trusted_cdn_proxies,
+            cdn_origin_verify_token=cdn_origin_verify_token,
+            xff_fallback=xff_fallback,
+        )["resolved_ip"]
+    )
+
+
+def diagnose_client_ip(request: Request) -> dict[str, Any]:
+    """Inspect proxy headers seen by the server for live administrator troubleshooting."""
+    detail = _resolve_client_ip_detail(request)
+    headers = {name: request.headers.get(name, "").strip() for name in _DIAGNOSTIC_IP_HEADERS}
+    suggestions: list[str] = []
+    peer_ip = detail["peer_ip"]
+    resolved_ip = detail["resolved_ip"]
+    xff_ips = [item for item in (_parse_ip(part) for part in headers.get("x-forwarded-for", "").split(",")) if item]
+    public_xff = []
+    for item in xff_ips:
+        try:
+            if ipaddress.ip_address(item).is_global:
+                public_xff.append(item)
+        except ValueError:
+            pass
+    peer_is_public = False
+    if peer_ip:
+        try:
+            peer_is_public = ipaddress.ip_address(peer_ip).is_global
+        except ValueError:
+            peer_is_public = False
+
+    if detail["cdn_origin_verify_present"] and not detail["cdn_origin_verify_matched"]:
+        suggestions.append(
+            "请求携带了 X-CDN-Origin-Verify 头，但与当前配置的 CDN_ORIGIN_VERIFY_TOKEN 不一致（或后端尚未配置该密钥），请核对 DCDN 回源请求头设置。"
+        )
+
+    if peer_ip and not detail["peer_trusted"]:
+        if detail["effective_client_ip_mode"] == "cdn":
+            suggestions.append(
+                f"当前为 CDN 直连模式，但来源 IP（{peer_ip}）未命中 TRUSTED_CDN_PROXIES 且未通过 X-CDN-Origin-Verify 校验。建议配置 32 位以上随机密钥到 CDN_ORIGIN_VERIFY_TOKEN 并在 DCDN 添加回源头 X-CDN-Origin-Verify（免维护 CIDR）。"
+            )
+        elif peer_is_public and (not public_xff or public_xff[-1] == peer_ip):
+            suggestions.append(
+                f"直连来源 IP 是公网地址（{peer_ip}），很可能是 Uvicorn 启动命令缺少 --no-proxy-headers（导致 Uvicorn 把 127.0.0.1 改写成了 DCDN 节点 IP），或 DCDN 直接回源。请给 Uvicorn 加上 --no-proxy-headers；或配置私有回源头 X-CDN-Origin-Verify / 切换为 cdn 模式。"
+            )
+        else:
+            suggestions.append(
+                f"当前直连来源 IP（{peer_ip}）未命中受信任代理网段，后端已忽略所有转发头。请将 Nginx/雷池所在地址或网段（如 127.0.0.1/32,172.16.0.0/12）加入受信任代理。"
+            )
+
+    ali_ip = _extract_header_ip(headers.get("ali-cdn-real-ip", ""))
+    cf_ip = _extract_header_ip(headers.get("cf-connecting-ip", ""))
+    if ali_ip and ali_ip != resolved_ip:
+        suggestions.append(
+            f"检测到阿里云 DCDN 请求头 Ali-CDN-Real-IP = {ali_ip}（与当前解析结果 {resolved_ip or '空'} 不同），请确保来源已通过信任校验并将 Ali-CDN-Real-IP 置于受信任真实 IP 头首位。"
+        )
+    elif cf_ip and cf_ip != resolved_ip:
+        suggestions.append(
+            f"检测到 Cloudflare 请求头 CF-Connecting-IP = {cf_ip}（与当前解析结果 {resolved_ip or '空'} 不同），建议将 CF-Connecting-IP 加入受信任真实 IP 头。"
+        )
+
+    if detail["effective_client_ip_mode"] == "cdn" and detail["peer_trusted"] and not ali_ip and not cf_ip:
+        suggestions.append(
+            "CDN 直连模式已验证来源，但未收到 Ali-CDN-Real-IP / CF-Connecting-IP。请检查 Nginx 是否透传 proxy_set_header Ali-CDN-Real-IP $http_ali_cdn_real_ip; 及雷池是否保留该头。"
+        )
+    elif len(public_xff) >= 2 and detail["effective_trusted_proxy_hops"] == 0 and detail["effective_xff_fallback"] != "leftmost" and not ali_ip:
+        suggestions.append(
+            f"X-Forwarded-For 含多个公网 IP（{', '.join(public_xff)}）且未收到 Ali-CDN-Real-IP。若最右侧为 DCDN 回源节点，可将「额外跳过 CDN 跳数」设为 1，或将 XFF 回退策略设为「最左侧有效 IP」。"
+        )
+    elif detail["peer_trusted"] and not ali_ip and len(public_xff) <= 1 and headers.get("x-forwarded-for"):
+        suggestions.append(
+            "当前未收到 Ali-CDN-Real-IP 且 X-Forwarded-For 仅含单个公网 IP。若该 IP 仍为 DCDN 节点，请检查宝塔 Nginx 是否透传 Ali-CDN-Real-IP 以及雷池 WAF「源 IP 获取方式」（需从 Header 读取并透传，勿覆盖）。"
+        )
+    if not suggestions:
+        suggestions.append("当前代理头解析链路正常；请确认源站防火墙/雷池已限制仅允许 DCDN 回源，避免绕过 CDN 伪造请求头。")
+    return {
+        **detail,
+        "headers": headers,
+        "suggestions": suggestions,
+    }
 
 
 def request_metadata(request: Request) -> OperationRequestMetadata:
@@ -196,6 +648,28 @@ def classify_operation(method: str, raw_path: str) -> AuditRoute | None:
     if document_id is not None and re.match(r"^/api/documents/\d+/chat-runs/[^/]+/cancel$", path):
         run_id = path.split("/")[-2]
         return AuditRoute("chat.run.cancel_request", "chat_run", document_id, resource_id=run_id, deferred_terminal=True)
+    if path == "/api/model-calls/resolve-regions":
+        return None
+    if path == "/api/operation-logs/ip-settings":
+        return AuditRoute("network.client_ip_settings.update", "system_settings")
+    if path == "/api/concurrency/settings":
+        return AuditRoute("concurrency.settings.update", "concurrency")
+    if re.match(r"^/api/concurrency/groups/\d+$", path):
+        return AuditRoute(
+            "concurrency.group_rule.delete" if method == "DELETE" else "concurrency.group_rule.update",
+            "user_group",
+            resource_id=path.rsplit("/", 1)[-1],
+        )
+    if re.match(r"^/api/concurrency/users/\d+$", path):
+        return AuditRoute(
+            "concurrency.user_rule.delete" if method == "DELETE" else "concurrency.user_rule.update",
+            "user",
+            resource_id=path.rsplit("/", 1)[-1],
+        )
+    if re.match(r"^/api/concurrency/runtime/agent-runs/[^/]+/cancel$", path):
+        return AuditRoute("concurrency.agent_run.cancel", "chat_run", resource_id=path.split("/")[-2])
+    if re.match(r"^/api/concurrency/runtime/image-generations/[^/]+/cancel$", path):
+        return AuditRoute("concurrency.image_generation.cancel", "image_generation", resource_id=path.split("/")[-2])
     if path == "/api/auth/login":
         return AuditRoute("auth.login", "account")
     if path == "/api/auth/refresh":

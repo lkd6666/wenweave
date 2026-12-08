@@ -116,7 +116,17 @@ def revoke_document_shares(db: Session, document: Document, actor: User) -> int:
 
 
 def request_ip_address(request: Request) -> str:
-    return resolve_client_ip(request, get_settings().trusted_proxy_cidrs_list)
+    from app.core.config import Settings
+
+    current_settings = get_settings()
+    if not isinstance(current_settings, Settings):
+        return resolve_client_ip(
+            request,
+            getattr(current_settings, "trusted_proxy_cidrs_list", ()),
+            trusted_client_ip_headers=getattr(current_settings, "trusted_client_ip_headers_list", ()),
+            trusted_proxy_hops=int(getattr(current_settings, "TRUSTED_PROXY_HOPS", 0) or 0),
+        )
+    return resolve_client_ip(request)
 
 
 def visitor_cookie_name(share: DocumentShare) -> str:

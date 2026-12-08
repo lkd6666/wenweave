@@ -20,7 +20,12 @@ from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import Field
 
-from app.services.ai_client.gemini_native import messages_to_gemini, tools_to_gemini
+from app.services.ai_client.gemini_native import (
+    messages_to_gemini,
+    normalize_gemini_base_url,
+    normalize_gemini_generation_config,
+    tools_to_gemini,
+)
 
 
 def _message_dict(message: BaseMessage) -> dict[str, Any]:
@@ -66,21 +71,35 @@ def _response_parts(data: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[st
 
 def _usage_metadata(raw: dict[str, Any]) -> dict[str, Any] | None:
     prompt = raw.get("promptTokenCount")
-    output = raw.get("candidatesTokenCount")
-    total = raw.get("totalTokenCount")
-    if not all(isinstance(value, int) and value >= 0 for value in (prompt, output, total)):
+    if not isinstance(prompt, int) or isinstance(prompt, bool) or prompt < 0:
         return None
-    details: dict[str, Any] = {}
-    thoughts = raw.get("thoughtsTokenCount")
-    if isinstance(thoughts, int) and thoughts >= 0:
-        details["reasoning"] = thoughts
+    raw_output = raw.get("candidatesTokenCount")
+    output = (
+        raw_output
+        if isinstance(raw_output, int) and not isinstance(raw_output, bool) and raw_output >= 0
+        else 0
+    )
+    raw_thoughts = raw.get("thoughtsTokenCount")
+    thoughts = (
+        raw_thoughts
+        if isinstance(raw_thoughts, int) and not isinstance(raw_thoughts, bool) and raw_thoughts >= 0
+        else None
+    )
+    raw_total = raw.get("totalTokenCount")
+    if isinstance(raw_total, int) and not isinstance(raw_total, bool) and raw_total >= 0:
+        total = raw_total
+    else:
+        total = prompt + output + (thoughts or 0)
     result: dict[str, Any] = {
         "input_tokens": prompt,
         "output_tokens": output,
         "total_tokens": total,
     }
-    if details:
-        result["output_token_details"] = details
+    raw_cached = raw.get("cachedContentTokenCount")
+    if isinstance(raw_cached, int) and not isinstance(raw_cached, bool) and raw_cached > 0:
+        result["input_token_details"] = {"cache_read": raw_cached}
+    if thoughts is not None:
+        result["output_token_details"] = {"reasoning": thoughts}
     return result
 
 
@@ -89,6 +108,7 @@ def _visible_and_tools(parts: list[dict[str, Any]]) -> tuple[str, list[dict[str,
     tool_calls: list[dict[str, Any]] = []
     signatures: dict[str, str] = {}
     thought_parts: list[str] = []
+    call_index = 0
     for part in parts:
         text = part.get("text")
         if isinstance(text, str):
@@ -109,7 +129,12 @@ def _visible_and_tools(parts: list[dict[str, Any]]) -> tuple[str, list[dict[str,
             )
             signature = part.get("thoughtSignature")
             if isinstance(signature, str) and signature:
-                signatures[call_id or str(call["name"])] = signature
+                if call_id:
+                    signatures[call_id] = signature
+                else:
+                    signatures[str(call["name"])] = signature
+                    signatures[f"__idx_{call_index}"] = signature
+            call_index += 1
     return "".join(text_parts), tool_calls, signatures, "".join(thought_parts)
 
 
@@ -136,14 +161,14 @@ class GeminiNativeChatModel(BaseChatModel):
     def _url(self, stream: bool) -> str:
         model_name = self.model.removeprefix("models/")
         operation = "streamGenerateContent?alt=sse" if stream else "generateContent"
-        return f"{self.base_url.rstrip('/')}/models/{model_name}:{operation}"
+        return f"{normalize_gemini_base_url(self.base_url)}/models/{model_name}:{operation}"
 
     def _payload(self, messages: list[BaseMessage], kwargs: dict[str, Any], stream: bool) -> dict[str, Any]:
         system_instruction, contents = messages_to_gemini([_message_dict(message) for message in messages])
         payload: dict[str, Any] = {"contents": contents}
         if system_instruction:
             payload["systemInstruction"] = system_instruction
-        generation_config = dict(self.generation_config or {})
+        generation_config = normalize_gemini_generation_config(self.generation_config, model_name=self.model)
         configured = kwargs.pop("thinking_config", None)
         if isinstance(configured, dict):
             generation_config["thinkingConfig"] = dict(configured)
@@ -173,11 +198,16 @@ class GeminiNativeChatModel(BaseChatModel):
             return AIMessageChunk(content=text)
         call = part.get("functionCall")
         if isinstance(call, dict) and call.get("name"):
+            call_id = str(call.get("id") or "")
             signature = part.get("thoughtSignature")
             if isinstance(signature, str) and signature:
-                additional["gemini_thought_signatures"] = {
-                    str(call.get("id") or call["name"]): signature
-                }
+                if call_id:
+                    additional["gemini_thought_signatures"] = {call_id: signature}
+                else:
+                    additional["gemini_thought_signatures"] = {
+                        str(call["name"]): signature,
+                        f"__idx_{index}": signature,
+                    }
             return AIMessageChunk(
                 content="",
                 additional_kwargs=additional,
@@ -206,6 +236,10 @@ class GeminiNativeChatModel(BaseChatModel):
             tool_calls=tool_calls,
             additional_kwargs=additional,
             usage_metadata=_usage_metadata(raw_usage),
+            response_metadata={
+                "model_provider": "google_genai",
+                **({"finish_reason": finish_reason} if finish_reason else {}),
+            },
         )
         return ChatResult(
             generations=[ChatGeneration(message=message)],
@@ -245,8 +279,12 @@ class GeminiNativeChatModel(BaseChatModel):
     ) -> AsyncIterator[ChatGenerationChunk]:
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             async with client.stream("POST", self._url(True), headers=self._headers(), json=self._payload(messages, dict(kwargs), True)) as response:
-                response.raise_for_status()
-                for_index = 0
+                if response.is_error:
+                    await response.aread()
+                    response.raise_for_status()
+                tool_call_index = 0
+                latest_usage: dict[str, Any] | None = None
+                latest_finish_reason = ""
                 async for line in response.aiter_lines():
                     if not line or not line.startswith("data:"):
                         continue
@@ -254,16 +292,35 @@ class GeminiNativeChatModel(BaseChatModel):
                         data = json.loads(line[5:].strip())
                     except json.JSONDecodeError:
                         continue
-                    parts, raw_usage, _ = _response_parts(data)
+                    parts, raw_usage, finish_reason = _response_parts(data)
+                    parsed_usage = _usage_metadata(raw_usage)
+                    if parsed_usage is not None:
+                        latest_usage = parsed_usage
+                    if finish_reason:
+                        latest_finish_reason = finish_reason
                     for part in parts:
-                        chunk = self._chunk_for_part(part, for_index)
+                        chunk = self._chunk_for_part(part, tool_call_index)
                         if chunk is None:
                             continue
-                        usage = _usage_metadata(raw_usage)
-                        if usage:
-                            chunk.usage_metadata = usage
-                        for_index += 1
+                        if chunk.tool_call_chunks:
+                            tool_call_index += 1
                         yield ChatGenerationChunk(message=chunk)
+                # Gemini SSE reports cumulative ``usageMetadata`` on every frame
+                # and may put the final count / ``finishReason`` on an empty
+                # trailing part. Emit it once at stream end so LangChain's
+                # ``AIMessageChunk.__add__`` never multiplies token totals.
+                if latest_usage is not None or latest_finish_reason:
+                    response_metadata: dict[str, Any] = {"model_provider": "google_genai"}
+                    if latest_finish_reason:
+                        response_metadata["finish_reason"] = latest_finish_reason
+                    yield ChatGenerationChunk(
+                        message=AIMessageChunk(
+                            content="",
+                            usage_metadata=latest_usage,
+                            response_metadata=response_metadata,
+                            chunk_position="last",
+                        )
+                    )
 
     def bind_tools(
         self,

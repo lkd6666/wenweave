@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { showFriendlyErrorModal, showFriendlyErrorToast } from '../../utils/friendlyErrorFeedback'
 import dayjs from 'dayjs'
 import {
@@ -15,16 +15,37 @@ import {
   Popconfirm,
   Select,
   Space,
+  Spin,
   Switch,
   Table,
   Tag,
   Tabs,
   TimePicker,
+  Tooltip,
   Typography,
   message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { CloudDownloadOutlined, DeleteOutlined, PlusOutlined, SafetyCertificateOutlined, SearchOutlined, ThunderboltOutlined } from '@ant-design/icons'
+import {
+  ClockCircleOutlined,
+  CloudDownloadOutlined,
+  CloudServerOutlined,
+  CopyOutlined,
+  DeleteOutlined,
+  DownOutlined,
+  EditOutlined,
+  KeyOutlined,
+  LinkOutlined,
+  PictureOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+  RightOutlined,
+  RobotOutlined,
+  SafetyCertificateOutlined,
+  SearchOutlined,
+  StarFilled,
+  ThunderboltOutlined,
+} from '@ant-design/icons'
 import { aiProvidersApi } from '../../api/aiProviders'
 import type { CreateImageModelPayload, UpdateProviderPayload } from '../../api/aiProviders'
 import { ApiError } from '../../api/client'
@@ -33,7 +54,7 @@ import { usersApi } from '../../api/users'
 import type { AIImageModelItem, AIModelItem, AIProviderItem, AvailabilityTimeRange, DiscoveredModelItem, ModelDiscoveryResult, ProviderPresetItem, ProviderType, User, UserGroup } from '../../types'
 import { deriveModelTokenBudget, formatKTokens, tokensToWholeK } from '../../utils/modelTokenBudget'
 
-const { Title, Text, Paragraph } = Typography
+const { Title, Text } = Typography
 
 const PROVIDER_TYPE_OPTIONS = [
   { value: 'openai_compatible', label: 'OpenAI 兼容接口（DeepSeek/Qwen/Kimi/GLM/vLLM 等）' },
@@ -49,12 +70,46 @@ function providerProtocolLabel(providerType: string): string {
   return 'OpenAI Chat Completions 兼容'
 }
 
-function providerProtocolColor(providerType: string): string {
-  if (providerType === 'anthropic') return 'purple'
-  if (providerType === 'openai_responses') return 'green'
-  if (providerType === 'gemini_native') return 'gold'
-  return 'geekblue'
+function providerProtocolTone(providerType: string): string {
+  if (providerType === 'anthropic') return 'is-violet'
+  if (providerType === 'openai_responses') return 'is-emerald'
+  if (providerType === 'gemini_native') return 'is-amber'
+  return 'is-blue'
 }
+
+function providerProtocolShortLabel(providerType: string): string {
+  if (providerType === 'anthropic') return 'Anthropic'
+  if (providerType === 'openai_responses') return 'Responses'
+  if (providerType === 'gemini_native') return 'Gemini 原生'
+  return 'OpenAI 兼容'
+}
+
+function imageProtocolLabel(protocol: string): string {
+  if (protocol === 'openai_images') return 'OpenAI Images'
+  if (protocol === 'dashscope_images') return '阿里百炼文生图'
+  if (protocol === 'volcengine_ark_images') return '火山方舟图片'
+  return protocol
+}
+
+function copyText(value: string, label: string) {
+  if (!value) return
+  if (navigator.clipboard?.writeText) {
+    void navigator.clipboard.writeText(value).then(
+      () => message.success(`已复制${label}`),
+      () => message.warning(`复制${label}失败，请手动复制`),
+    )
+  } else {
+    message.warning(`当前浏览器不支持一键复制${label}`)
+  }
+}
+
+const PROTOCOL_FILTER_PILLS: Array<{ value: 'all' | ProviderType; label: string }> = [
+  { value: 'all', label: '全部协议' },
+  { value: 'openai_compatible', label: 'OpenAI 兼容' },
+  { value: 'openai_responses', label: 'Responses' },
+  { value: 'anthropic', label: 'Anthropic' },
+  { value: 'gemini_native', label: 'Gemini 原生' },
+]
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
@@ -177,6 +232,10 @@ export default function AdminModelsPage() {
   const [savingAccess, setSavingAccess] = useState(false)
 
   const [testingKey, setTestingKey] = useState<string | null>(null)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [protocolFilter, setProtocolFilter] = useState<'all' | ProviderType>('all')
+  const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all')
+  const [collapsedProviders, setCollapsedProviders] = useState<Record<number, boolean>>({})
   const screens = Grid.useBreakpoint()
   const isCompact = !screens.lg
   const inputLimitK = Form.useWatch('input_limit_k', modelForm)
@@ -412,22 +471,132 @@ export default function AdminModelsPage() {
     }
   }
 
-  const imageModelList = (provider: AIProviderItem) => (
-    <div className="responsive-card-list admin-model-card-list">
-      {(() => {
-        const imageModels = provider.image_models ?? []
-        return imageModels.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无图片模型" /> : imageModels.map((model) => (
-        <article className="responsive-data-card" key={model.id}>
-          <div className="responsive-data-card-heading"><div><strong>{model.display_name}</strong><div className="responsive-data-card-secondary">{model.model_name}</div></div><Space size={4}>{model.is_default && <Tag color="blue">默认</Tag>}<Switch size="small" aria-label={`切换图片模型 ${model.display_name} 的启用状态`} checked={model.is_enabled} onChange={(isEnabled) => void handleImageModelEnabledChange(model, isEnabled)} /></Space></div>
-          {model.description && <div className="responsive-data-card-description">{model.description}</div>}
-          <div className="responsive-data-card-tags"><Tag>{model.supported_aspect_ratios.join(' / ')}</Tag><Tag>{model.supported_qualities.join(' / ')}</Tag><Tag color={(model.operations ?? []).includes('edit') ? 'green' : 'default'}>{(model.operations ?? []).includes('edit') ? '支持 AI 编辑' : '仅支持生成'}</Tag>{Array.isArray(model.adapter_config?.operations) && <Tag color="blue">能力已覆盖</Tag>}{model.access_mode === 'restricted' && <Tag color="orange">受限</Tag>}<Tag>{availabilityTimeRangeSummary(model.availability_time_ranges)}</Tag></div>
-          <Space className="responsive-data-card-actions"><Button size="small" onClick={() => openEditImageModel(model)}>编辑</Button>{!model.is_default && <Button size="small" type="link" onClick={() => void aiProvidersApi.updateImageModel(model.id, { is_default: true }).then(loadProviders)}>设为默认</Button>}<Popconfirm title="确认删除该图片模型？" onConfirm={() => void handleDeleteImageModel(model)}><Button size="small" danger>删除</Button></Popconfirm></Space>
-        </article>
-        ))
-      })()}
-      <Button type="dashed" icon={<PlusOutlined />} onClick={() => openCreateImageModel(provider.id)}>添加图片模型</Button>
-    </div>
-  )
+  const imageModelList = (provider: AIProviderItem, filteredItems?: AIImageModelItem[]) => {
+    const allImageModels = provider.image_models ?? []
+    const imageModels = filteredItems ?? allImageModels
+    return (
+      <div>
+        <div className="model-calls-table-toolbar" style={{ marginBottom: 10 }}>
+          <Space size={6} wrap>
+            <span className={`ui-pill${provider.image_protocol ? ' is-emerald' : ''}`}>
+              {provider.image_protocol ? imageProtocolLabel(provider.image_protocol) : '未配置图片协议'}
+            </span>
+            {provider.image_base_url && (
+              <span className="amp-meta-chip">
+                <LinkOutlined style={{ fontSize: 11 }} />
+                <Tooltip title={provider.image_base_url}>
+                  <span className="amp-meta-chip-text model-calls-mono">{provider.image_base_url}</span>
+                </Tooltip>
+                <Tooltip title="复制图片 Base URL">
+                  <button
+                    type="button"
+                    className="amp-copy-btn"
+                    aria-label="复制图片 Base URL"
+                    onClick={() => copyText(provider.image_base_url || '', '图片 Base URL')}
+                  >
+                    <CopyOutlined />
+                  </button>
+                </Tooltip>
+              </span>
+            )}
+          </Space>
+          <Button type="dashed" size="small" icon={<PlusOutlined />} onClick={() => openCreateImageModel(provider.id)}>
+            添加图片模型
+          </Button>
+        </div>
+        {imageModels.length === 0 ? (
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={allImageModels.length > 0 ? '没有匹配筛选条件的图片模型' : '暂无图片模型，点击右上角添加'}
+            style={{ paddingBlock: 18 }}
+          />
+        ) : (
+          <div className="amp-image-model-grid" aria-label={`${provider.name} 图片模型列表`}>
+            {imageModels.map((model) => (
+              <article className="admin-record-card" key={model.id}>
+                <div className="admin-record-card-head">
+                  <div className="amp-model-primary-cell">
+                    <div className="amp-model-title-line">
+                      <span>{model.display_name}</span>
+                      {model.is_default && (
+                        <span className="ui-pill is-blue"><StarFilled style={{ fontSize: 10 }} />默认</span>
+                      )}
+                    </div>
+                    <div className="amp-model-id-line">
+                      <span className="model-calls-mono">{model.model_name}</span>
+                      <Tooltip title="复制模型 ID">
+                        <button
+                          type="button"
+                          className="amp-copy-btn"
+                          aria-label={`复制模型名称 ${model.model_name}`}
+                          onClick={() => copyText(model.model_name, '模型 ID')}
+                        >
+                          <CopyOutlined />
+                        </button>
+                      </Tooltip>
+                    </div>
+                  </div>
+                  <Switch
+                    size="small"
+                    aria-label={`切换图片模型 ${model.display_name} 的启用状态`}
+                    checked={model.is_enabled}
+                    onChange={(isEnabled) => void handleImageModelEnabledChange(model, isEnabled)}
+                  />
+                </div>
+                {model.description && (
+                  <Text type="secondary" style={{ fontSize: 12, lineHeight: 1.45 }}>{model.description}</Text>
+                )}
+                <div className="admin-record-metrics cols-2">
+                  <div className="admin-record-metric">
+                    <span className="admin-record-metric-label">支持比例</span>
+                    <span className="admin-record-metric-val">{model.supported_aspect_ratios.join(' / ') || '—'}</span>
+                  </div>
+                  <div className="admin-record-metric">
+                    <span className="admin-record-metric-label">质量选项</span>
+                    <span className="admin-record-metric-val">{model.supported_qualities.join(' / ') || '—'}</span>
+                  </div>
+                </div>
+                <div className="admin-record-card-badges">
+                  <span className={`ui-pill${(model.operations ?? []).includes('edit') ? ' is-emerald' : ''}`}>
+                    {(model.operations ?? []).includes('edit') ? '支持 AI 编辑' : '仅生成'}
+                  </span>
+                  {Array.isArray(model.adapter_config?.operations) && (
+                    <span className="ui-pill is-blue">能力已覆盖</span>
+                  )}
+                  {model.access_mode === 'restricted' ? (
+                    <span className="ui-pill is-amber">受限</span>
+                  ) : (
+                    <span className="ui-pill">所有用户</span>
+                  )}
+                  <span className="ui-pill">{availabilityTimeRangeSummary(model.availability_time_ranges)}</span>
+                </div>
+                <div className="admin-record-card-foot">
+                  {!model.is_default ? (
+                    <Button
+                      size="small"
+                      type="link"
+                      style={{ paddingInline: 0 }}
+                      onClick={() => void aiProvidersApi.updateImageModel(model.id, { is_default: true }).then(loadProviders)}
+                    >
+                      设为默认
+                    </Button>
+                  ) : (
+                    <Text type="secondary" style={{ fontSize: 11.5 }}>当前默认生图模型</Text>
+                  )}
+                  <Space size={6}>
+                    <Button size="small" icon={<EditOutlined />} onClick={() => openEditImageModel(model)}>编辑</Button>
+                    <Popconfirm title="确认删除该图片模型？" onConfirm={() => void handleDeleteImageModel(model)}>
+                      <Button size="small" danger icon={<DeleteOutlined />} aria-label="删除图片模型" />
+                    </Popconfirm>
+                  </Space>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </div>
+    )
+  }
 
   const openEditModel = (model: AIModelItem) => {
     setEditingModel(model)
@@ -477,14 +646,20 @@ export default function AdminModelsPage() {
       if (selectedEfforts.length) {
         const existingEfforts = isRecord(thinkingConfig.efforts) ? thinkingConfig.efforts : {}
         const effortConfigs = { ...existingEfforts }
+        const normalizedModelName = (values.model_name?.toString() ?? '').trim().replace(/^models\//i, '')
+        const isGeminiLevelModel = /^gemini-(?:[3-9]|\d{2,})(?:\b|[-_.])/i.test(normalizedModelName)
+        const isGeminiV4Plus = /^gemini-(?:[4-9]|\d{2,})(?:\b|[-_.])/i.test(normalizedModelName)
         for (const effort of selectedEfforts) {
           if (!isRecord(effortConfigs[effort])) {
             effortConfigs[effort] = isAnthropicProvider
               ? { thinking: { type: 'adaptive' }, effort }
               : isGeminiNativeProvider
-                ? { thinkingConfig: values.model_name?.toString().toLowerCase().startsWith('gemini-3')
-                    ? { includeThoughts: true, thinkingLevel: effort === 'low' ? 'low' : 'high' }
-                    : { includeThoughts: true, thinkingBudget: effort === 'minimal' ? 512 : effort === 'low' ? 1024 : effort === 'medium' ? 4096 : effort === 'high' ? 8192 : -1 } }
+                ? { thinkingConfig: isGeminiLevelModel
+                    ? {
+                        includeThoughts: true,
+                        thinkingLevel: !isGeminiV4Plus && (effort === 'xhigh' || effort === 'max') ? 'high' : effort,
+                      }
+                    : { includeThoughts: true, thinkingBudget: effort === 'minimal' ? 512 : effort === 'low' ? 1024 : effort === 'medium' ? 4096 : effort === 'high' ? 8192 : effort === 'xhigh' ? 16384 : -1 } }
                 : { reasoning_effort: effort }
           }
         }
@@ -494,7 +669,7 @@ export default function AdminModelsPage() {
             isAnthropicProvider
               ? { thinking: { type: 'adaptive' }, effort: 'medium' }
               : isGeminiNativeProvider
-                ? { thinkingConfig: values.model_name?.toString().toLowerCase().startsWith('gemini-3')
+                ? { thinkingConfig: isGeminiLevelModel
                     ? { includeThoughts: true, thinkingLevel: 'high' }
                     : { includeThoughts: true, thinkingBudget: -1 } }
                 : { reasoning_effort: 'medium' }
@@ -503,7 +678,7 @@ export default function AdminModelsPage() {
             isAnthropicProvider
               ? {}
               : isGeminiNativeProvider
-                ? { thinkingConfig: values.model_name?.toString().toLowerCase().startsWith('gemini-3')
+                ? { thinkingConfig: isGeminiLevelModel
                     ? { includeThoughts: false, thinkingLevel: 'low' }
                     : { includeThoughts: false, thinkingBudget: 0 } }
                 : { reasoning_effort: 'none' }
@@ -788,110 +963,283 @@ export default function AdminModelsPage() {
     }
   }
 
+  const modelStats = useMemo(() => {
+    let enabledProviders = 0
+    let totalChat = 0
+    let enabledChat = 0
+    let cachedChat = 0
+    let totalImage = 0
+    let enabledImage = 0
+    let editableImage = 0
+    let defaultChat: { displayName: string; providerName: string } | null = null
+    let defaultImage: { displayName: string; providerName: string } | null = null
+    const protocolCounts: Record<string, number> = {}
+
+    for (const provider of providers) {
+      if (provider.is_enabled) enabledProviders += 1
+      protocolCounts[provider.provider_type] = (protocolCounts[provider.provider_type] ?? 0) + 1
+      for (const model of provider.models) {
+        totalChat += 1
+        if (model.is_enabled) enabledChat += 1
+        if (model.prompt_cache_enabled) cachedChat += 1
+        if (model.is_default && !defaultChat) {
+          defaultChat = { displayName: model.display_name, providerName: provider.name }
+        }
+      }
+      for (const img of provider.image_models ?? []) {
+        totalImage += 1
+        if (img.is_enabled) enabledImage += 1
+        if ((img.operations ?? []).includes('edit')) editableImage += 1
+        if (img.is_default && !defaultImage) {
+          defaultImage = { displayName: img.display_name, providerName: provider.name }
+        }
+      }
+    }
+
+    return {
+      totalProviders: providers.length,
+      enabledProviders,
+      totalChat,
+      enabledChat,
+      cachedChat,
+      totalImage,
+      enabledImage,
+      editableImage,
+      defaultChat,
+      defaultImage,
+      protocolCounts,
+    }
+  }, [providers])
+
+  const normalizedQuery = searchQuery.trim().toLocaleLowerCase()
+  const hasAnyFilter = Boolean(normalizedQuery || protocolFilter !== 'all' || statusFilter !== 'all')
+
+  const filteredProviderEntries = useMemo(() => {
+    return providers.flatMap((provider) => {
+      if (protocolFilter !== 'all' && provider.provider_type !== protocolFilter) return []
+      if (statusFilter === 'enabled' && !provider.is_enabled) return []
+      if (statusFilter === 'disabled' && provider.is_enabled) return []
+
+      const allImages = provider.image_models ?? []
+      if (!normalizedQuery) {
+        return [{ provider, chatModels: provider.models, imageModels: allImages, isModelFiltered: false }]
+      }
+
+      const providerMatched =
+        provider.name.toLocaleLowerCase().includes(normalizedQuery)
+        || provider.base_url.toLocaleLowerCase().includes(normalizedQuery)
+        || (provider.image_base_url ?? '').toLocaleLowerCase().includes(normalizedQuery)
+
+      if (providerMatched) {
+        return [{ provider, chatModels: provider.models, imageModels: allImages, isModelFiltered: false }]
+      }
+
+      const matchedChat = provider.models.filter(
+        (m) =>
+          m.model_name.toLocaleLowerCase().includes(normalizedQuery)
+          || m.display_name.toLocaleLowerCase().includes(normalizedQuery)
+          || (m.description ?? '').toLocaleLowerCase().includes(normalizedQuery),
+      )
+      const matchedImage = allImages.filter(
+        (m) =>
+          m.model_name.toLocaleLowerCase().includes(normalizedQuery)
+          || m.display_name.toLocaleLowerCase().includes(normalizedQuery)
+          || (m.description ?? '').toLocaleLowerCase().includes(normalizedQuery),
+      )
+      if (matchedChat.length === 0 && matchedImage.length === 0) return []
+      return [{ provider, chatModels: matchedChat, imageModels: matchedImage, isModelFiltered: true }]
+    })
+  }, [normalizedQuery, protocolFilter, providers, statusFilter])
+
+  const allCollapsed =
+    filteredProviderEntries.length > 0
+    && filteredProviderEntries.every(({ provider }) => Boolean(collapsedProviders[provider.id]))
+
+  const handleToggleAllCollapsed = () => {
+    const nextState = !allCollapsed
+    setCollapsedProviders((prev) => {
+      const next = { ...prev }
+      for (const { provider } of filteredProviderEntries) {
+        next[provider.id] = nextState
+      }
+      return next
+    })
+  }
+
+  const handleResetFilters = () => {
+    setSearchQuery('')
+    setProtocolFilter('all')
+    setStatusFilter('all')
+  }
+
   const modelAccess = (model: AIModelItem) => model.access_mode === 'all' ? (
-    <Tag color="green">所有用户</Tag>
+    <Text type="secondary" style={{ fontSize: 12 }}>所有用户</Text>
   ) : (
     <Space size={4} wrap>
-      <Tag color="orange">受限</Tag>
-      {model.allowed_user_ids.length > 0 && <Tag>用户 {model.allowed_user_ids.length}</Tag>}
-      {model.allowed_group_ids.length > 0 && <Tag>用户组 {model.allowed_group_ids.length}</Tag>}
-      {model.allowed_user_ids.length === 0 && model.allowed_group_ids.length === 0 && <Text type="secondary">仅管理员</Text>}
+      <span className="ui-pill is-amber">受限</span>
+      {model.allowed_user_ids.length > 0 && <span className="ui-pill">{model.allowed_user_ids.length} 人</span>}
+      {model.allowed_group_ids.length > 0 && <span className="ui-pill">{model.allowed_group_ids.length} 组</span>}
+      {model.allowed_user_ids.length === 0 && model.allowed_group_ids.length === 0 && (
+        <Text type="secondary" style={{ fontSize: 11.5 }}>仅管理员</Text>
+      )}
     </Space>
   )
 
-  const modelActions = (provider: AIProviderItem, model: AIModelItem) => (
-    <Space size={8} wrap>
+  const modelActions = (provider: AIProviderItem, model: AIModelItem, compactLabels = false) => (
+    <Space size={6} wrap>
       <Button
         size="small"
         icon={<ThunderboltOutlined />}
         loading={testingKey === `${provider.id}-${model.id}`}
         onClick={() => handleTestConnection(provider, model)}
       >
-        测试连接
+        {compactLabels ? '测试' : '测试连接'}
       </Button>
-      <Button size="small" onClick={() => openEditModel(model)}>编辑</Button>
+      <Button size="small" icon={<EditOutlined />} onClick={() => openEditModel(model)}>编辑</Button>
       <Button size="small" icon={<SafetyCertificateOutlined />} onClick={() => void openModelAccess(model)}>权限</Button>
       <Popconfirm title="确认删除该模型？" onConfirm={() => handleDeleteModel(model)}>
-        <Button size="small" danger>删除</Button>
+        <Button size="small" danger icon={<DeleteOutlined />} aria-label={`删除模型 ${model.display_name}`}>
+          {compactLabels ? undefined : '删除'}
+        </Button>
       </Popconfirm>
     </Space>
   )
 
   const modelColumns = (provider: AIProviderItem): ColumnsType<AIModelItem> => [
-    { title: '模型名称（调用用）', dataIndex: 'model_name', key: 'model_name', width: 220, ellipsis: true },
-    { title: '展示名称', dataIndex: 'display_name', key: 'display_name', width: 180, ellipsis: true },
     {
-      title: '模型描述',
-      dataIndex: 'description',
-      key: 'description',
-      width: 260,
-      ellipsis: true,
-      render: (description: string) => description || <Text type="secondary">未填写</Text>,
-    },
-    {
-      title: '推理参数',
-      key: 'thinking',
-      width: 160,
-      render: (_, model) =>
-        Object.keys(model.thinking_config ?? {}).length ? (
-          <Space size={4} wrap>
-            <Tag color="cyan">已配置</Tag>
-            {thinkingEfforts(model.thinking_config).map((effort) => <Tag key={effort}>{effort}</Tag>)}
-          </Space>
-        ) : <Text type="secondary">自动识别</Text>,
-    },
-    {
-      title: '能力',
-      key: 'capabilities',
-      width: 170,
+      title: '模型',
+      key: 'model',
+      width: 280,
       render: (_, model) => (
-        <Space size={4} wrap>
-          {model.is_multimodal ? <Tag color="green">多模态</Tag> : <Text type="secondary">文本</Text>}
-          {model.supports_disabled_thinking ? <Tag color="blue">可不思考</Tag> : <Tag>仅默认思考</Tag>}
-          {model.prompt_cache_enabled && <Tag color="gold">提示缓存</Tag>}
-        </Space>
+        <div className="amp-model-primary-cell">
+          <div className="amp-model-title-line">
+            <span>{model.display_name}</span>
+            {model.is_default && (
+              <span className="ui-pill is-blue"><StarFilled style={{ fontSize: 10 }} />默认</span>
+            )}
+          </div>
+          <div className="amp-model-id-line">
+            <Tooltip title={model.model_name}>
+              <span className="model-calls-mono">{model.model_name}</span>
+            </Tooltip>
+            <Tooltip title="复制模型 ID">
+              <button
+                type="button"
+                className="amp-copy-btn"
+                aria-label={`复制模型名称 ${model.model_name}`}
+                onClick={() => copyText(model.model_name, '模型 ID')}
+              >
+                <CopyOutlined />
+              </button>
+            </Tooltip>
+          </div>
+          {model.description && (
+            <Tooltip title={model.description}>
+              <div className="amp-model-desc-line">{model.description}</div>
+            </Tooltip>
+          )}
+        </div>
       ),
     },
     {
-      title: '默认模型',
-      dataIndex: 'is_default',
-      key: 'is_default',
-      width: 130,
-      render: (isDefault: boolean, model) =>
-        isDefault ? (
-          <Tag color="blue">默认</Tag>
-        ) : (
-          <Button size="small" type="link" onClick={() => handleSetDefault(model)}>
-            设为默认
-          </Button>
+      title: '上下文',
+      key: 'budget',
+      width: 124,
+      render: (_, model) => (
+        <div className="amp-context-cell">
+          <span className="amp-context-val model-calls-mono">
+            {formatKTokens(model.context_compaction_threshold_tokens)} / {formatKTokens(model.max_output_tokens)}
+          </span>
+          <span className="amp-context-sub">输入 / 输出</span>
+        </div>
       ),
     },
     {
-      title: '状态',
-      dataIndex: 'is_enabled',
-      key: 'is_enabled',
-      width: 118,
-      render: (isEnabled: boolean, model) => (
-        <Switch size="small" aria-label={`切换模型 ${model.display_name} 的启用状态`} checked={isEnabled} onChange={(next) => void handleModelEnabledChange(model, next)} />
-      ),
+      title: '能力与推理',
+      key: 'capabilities',
+      width: 248,
+      render: (_, model) => {
+        const efforts = thinkingEfforts(model.thinking_config)
+        const hasThinking = Object.keys(model.thinking_config ?? {}).length > 0
+        return (
+          <Space size={[5, 5]} wrap>
+            <span className={`ui-pill${model.is_multimodal ? ' is-emerald' : ''}`}>
+              {model.is_multimodal ? '多模态' : '文本'}
+            </span>
+            {model.prompt_cache_enabled && (
+              <span className="ui-pill is-amber">提示缓存</span>
+            )}
+            <span className="ui-pill">
+              {model.supports_disabled_thinking ? '可关思考' : '固定思考'}
+            </span>
+            {hasThinking ? (
+              efforts.length > 0 ? (
+                <Tooltip title={`支持思考强度：${efforts.join(' / ')}`}>
+                  <span className="ui-pill is-blue">思考 {efforts.length} 档</span>
+                </Tooltip>
+              ) : (
+                <span className="ui-pill is-blue">推理已配</span>
+              )
+            ) : (
+              <span className="ui-pill">自动推理</span>
+            )}
+          </Space>
+        )
+      },
     },
     {
       title: '可用时段',
       key: 'availability_time_ranges',
-      width: 190,
-      render: (_, model) => <Text type="secondary">{availabilityTimeRangeSummary(model.availability_time_ranges)}</Text>,
+      width: 126,
+      render: (_, model) => {
+        const hasRanges = (model.availability_time_ranges?.length ?? 0) > 0
+        const summary = availabilityTimeRangeSummary(model.availability_time_ranges)
+        return hasRanges ? (
+          <Tooltip title={summary}>
+            <span className="ui-pill model-calls-mono">{summary}</span>
+          </Tooltip>
+        ) : (
+          <Text type="secondary" style={{ fontSize: 12 }}>全天可用</Text>
+        )
+      },
     },
     {
       title: '使用范围',
       key: 'access',
-      width: 190,
+      width: 138,
       render: (_, model) => modelAccess(model),
+    },
+    {
+      title: '状态 / 默认',
+      key: 'status',
+      width: 122,
+      render: (_, model) => (
+        <Space size={6}>
+          <Switch
+            size="small"
+            aria-label={`切换模型 ${model.display_name} 的启用状态`}
+            checked={model.is_enabled}
+            onChange={(next) => void handleModelEnabledChange(model, next)}
+          />
+          {!model.is_default && (
+            <Button
+              size="small"
+              type="link"
+              style={{ paddingInline: 0, fontSize: 12 }}
+              onClick={() => handleSetDefault(model)}
+            >
+              设默认
+            </Button>
+          )}
+        </Space>
+      ),
     },
     {
       title: '操作',
       key: 'actions',
-      width: 360,
-      render: (_, model) => modelActions(provider, model),
+      width: 248,
+      fixed: 'right',
+      render: (_, model) => modelActions(provider, model, true),
     },
   ]
 
@@ -899,137 +1247,443 @@ export default function AdminModelsPage() {
   const installableModels = presetDiscovery?.models ?? []
 
   return (
-    <div className="admin-page admin-models-page">
-      <div className="admin-page-header">
-        <Title level={4} style={{ margin: 0 }}>
-          AI 模型与密钥管理
-        </Title>
-        <Space wrap>
-          <Button onClick={openCreateProvider}>自定义 Provider</Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={openPresetInstall}>
-            从预设添加
+    <div className="admin-page admin-modern-page admin-models-page">
+      <div className="admin-modern-header">
+        <div className="admin-modern-header-title">
+          <Title level={4} style={{ margin: 0 }}>
+            AI 模型与密钥管理
+          </Title>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            统一管理上游供应商、接口协议、对话与图片模型上下文预算、思考强度及用户权限
+          </Text>
+        </div>
+        <div className="admin-modern-header-actions">
+          <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void loadProviders()}>
+            刷新
           </Button>
-        </Space>
+          <Button onClick={openCreateProvider}>
+            {isCompact ? '自定义' : '自定义 Provider'}
+          </Button>
+          <Button type="primary" icon={<PlusOutlined />} onClick={openPresetInstall}>
+            {isCompact ? '预设添加' : '从预设添加'}
+          </Button>
+        </div>
       </div>
 
-      {providers.length === 0 && !loading && (
-        <Card>
-          <Empty description="还没有配置任何 AI Provider，点击右上角新增" />
+      <div className="model-calls-kpi-grid">
+        <div className="model-calls-kpi-card kpi-tone-blue">
+          <div className="model-calls-kpi-head">
+            <span className="model-calls-kpi-label">供应商数量</span>
+            <span className="model-calls-kpi-icon"><CloudServerOutlined /></span>
+          </div>
+          <strong className="model-calls-kpi-value">{modelStats.totalProviders}</strong>
+          <span className="model-calls-kpi-sub">
+            已启用 {modelStats.enabledProviders} · 已停用 {modelStats.totalProviders - modelStats.enabledProviders}
+          </span>
+        </div>
+        <div className="model-calls-kpi-card kpi-tone-emerald">
+          <div className="model-calls-kpi-head">
+            <span className="model-calls-kpi-label">对话模型</span>
+            <span className="model-calls-kpi-icon"><RobotOutlined /></span>
+          </div>
+          <strong className="model-calls-kpi-value">{modelStats.totalChat}</strong>
+          <span className="model-calls-kpi-sub">
+            已启用 {modelStats.enabledChat} · 提示缓存 {modelStats.cachedChat}
+          </span>
+        </div>
+        <div className="model-calls-kpi-card kpi-tone-violet">
+          <div className="model-calls-kpi-head">
+            <span className="model-calls-kpi-label">图片模型</span>
+            <span className="model-calls-kpi-icon"><PictureOutlined /></span>
+          </div>
+          <strong className="model-calls-kpi-value">{modelStats.totalImage}</strong>
+          <span className="model-calls-kpi-sub">
+            已启用 {modelStats.enabledImage} · 支持改图 {modelStats.editableImage}
+          </span>
+        </div>
+        <div className="model-calls-kpi-card kpi-tone-amber">
+          <div className="model-calls-kpi-head">
+            <span className="model-calls-kpi-label">默认对话模型</span>
+            <span className="model-calls-kpi-icon"><StarFilled /></span>
+          </div>
+          <Tooltip title={modelStats.defaultChat ? `${modelStats.defaultChat.displayName}（${modelStats.defaultChat.providerName}）` : '尚未设置默认对话模型'}>
+            <strong
+              className="model-calls-kpi-value"
+              style={{ fontSize: isCompact ? 15 : 17, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+            >
+              {modelStats.defaultChat ? modelStats.defaultChat.displayName : '未设置'}
+            </strong>
+          </Tooltip>
+          <span className="model-calls-kpi-sub" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            生图默认：{modelStats.defaultImage ? modelStats.defaultImage.displayName : '未设置'}
+          </span>
+        </div>
+      </div>
+
+      {providers.length > 0 && (
+        <Card size="small" className="admin-modern-card">
+          <div className="model-calls-filter-top">
+            <div className="model-calls-status-pills" role="tablist" aria-label="按协议筛选供应商">
+              {PROTOCOL_FILTER_PILLS.map((pill) => {
+                const count = pill.value === 'all' ? providers.length : (modelStats.protocolCounts[pill.value] ?? 0)
+                if (pill.value !== 'all' && count === 0 && protocolFilter !== pill.value) return null
+                const isActive = protocolFilter === pill.value
+                return (
+                  <button
+                    key={pill.value}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    className={`model-calls-status-pill${isActive ? ' is-active' : ''}`}
+                    onClick={() => setProtocolFilter(pill.value)}
+                  >
+                    <span>{pill.label}</span>
+                    <span className="model-calls-status-pill-count">{count}</span>
+                  </button>
+                )
+              })}
+            </div>
+            <div className="model-calls-search-row">
+              <Input
+                allowClear
+                prefix={<SearchOutlined style={{ opacity: 0.5 }} />}
+                placeholder="搜索供应商 / Base URL / 模型名"
+                style={{ flex: '1 1 200px', maxWidth: isCompact ? '100%' : 280 }}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+              <Select
+                style={{ width: 112 }}
+                value={statusFilter}
+                onChange={(v) => setStatusFilter(v)}
+                options={[
+                  { value: 'all', label: '全部状态' },
+                  { value: 'enabled', label: '仅已启用' },
+                  { value: 'disabled', label: '仅已停用' },
+                ]}
+              />
+              {filteredProviderEntries.length >= 2 && !normalizedQuery && (
+                <Button onClick={handleToggleAllCollapsed}>
+                  {allCollapsed ? '展开全部' : '折叠全部'}
+                </Button>
+              )}
+              {hasAnyFilter && <Button onClick={handleResetFilters}>重置</Button>}
+            </div>
+          </div>
         </Card>
       )}
 
-      <Space orientation="vertical" size={16} style={{ width: '100%' }}>
-        {providers.map((provider) => (
-          <Card
-            key={provider.id}
-            className="admin-model-provider-card"
-            title={
+      <Spin spinning={loading && providers.length === 0}>
+        {providers.length === 0 && !loading ? (
+          <Card className="admin-modern-card">
+            <Empty description="还没有配置任何 AI Provider，点击右上角新增" style={{ paddingBlock: 32 }}>
               <Space>
-                <Text strong>{provider.name}</Text>
-                <Tag color={providerProtocolColor(provider.provider_type)}>
-                  {providerProtocolLabel(provider.provider_type)}
-                </Tag>
-                {!provider.is_enabled && <Tag>已停用</Tag>}
-                <Tag>{availabilityTimeRangeSummary(provider.availability_time_ranges)}</Tag>
+                <Button onClick={openCreateProvider}>自定义 Provider</Button>
+                <Button type="primary" icon={<PlusOutlined />} onClick={openPresetInstall}>从预设添加</Button>
               </Space>
-            }
-            extra={
-              <Space wrap>
-                <Switch
-                  size="small"
-                  aria-label={`切换 Provider ${provider.name} 的启用状态`}
-                  checked={provider.is_enabled}
-                  onChange={(isEnabled) => void handleProviderEnabledChange(provider, isEnabled)}
-                />
-                <Button
-                  size="small"
-                  icon={<CloudDownloadOutlined />}
-                  loading={discoveringProviderId === provider.id}
-                  onClick={() => handleDiscoverModels(provider)}
-                >
-                  获取模型
-                </Button>
-                <Button size="small" onClick={() => openEditProvider(provider)}>
-                  编辑
-                </Button>
-                <Popconfirm title="确认删除该 Provider 及其下所有模型？" onConfirm={() => handleDeleteProvider(provider)}>
-                  <Button size="small" danger>
-                    删除
-                  </Button>
-                </Popconfirm>
-              </Space>
-            }
-          >
-            <Paragraph type="secondary" style={{ marginBottom: 12 }}>
-              Base URL：{provider.base_url} ｜ API Key：{provider.api_key_masked}
-            </Paragraph>
-            <Tabs activeKey={providerTabs[provider.id] ?? 'chat'} onChange={(key) => setProviderTabs((tabs) => ({ ...tabs, [provider.id]: key as 'chat' | 'image' }))} items={[{ key: 'chat', label: '对话模型' }, { key: 'image', label: `图片模型（${(provider.image_models ?? []).length}）` }]} />
-            <div style={{ display: (providerTabs[provider.id] ?? 'chat') === 'chat' ? 'block' : 'none' }}>
-            {isCompact ? (
-              <div className="responsive-card-list admin-model-card-list" aria-label={`${provider.name} 模型列表`}>
-                {provider.models.length === 0 ? (
-                  <Empty description="暂无模型，点击下方按钮添加" image={Empty.PRESENTED_IMAGE_SIMPLE} />
-                ) : provider.models.map((model) => (
-                  <article className="responsive-data-card" key={model.id}>
-                    <div className="responsive-data-card-heading">
-                      <div>
-                        <strong>{model.display_name}</strong>
-                        <div className="responsive-data-card-secondary">{model.model_name}</div>
-                      </div>
-                      <Space size={4}>
-                        {model.is_default ? <Tag color="blue">默认</Tag> : (
-                          <Button size="small" type="link" onClick={() => handleSetDefault(model)}>设为默认</Button>
-                        )}
-                        <Switch size="small" aria-label={`切换模型 ${model.display_name} 的启用状态`} checked={model.is_enabled} onChange={(isEnabled) => void handleModelEnabledChange(model, isEnabled)} />
-                      </Space>
-                    </div>
-                    {model.description && <div className="responsive-data-card-description">{model.description}</div>}
-                    <div className="responsive-data-card-tags">
-                      {Object.keys(model.thinking_config ?? {}).length ? <Tag color="cyan">推理已配置</Tag> : <Tag>自动推理</Tag>}
-                       {thinkingEfforts(model.thinking_config).map((effort) => <Tag key={effort}>{effort}</Tag>)}
-                       {model.prompt_cache_enabled && <Tag color="gold">提示缓存</Tag>}
-                      {!model.is_enabled && <Tag>已停用</Tag>}
-                      <Tag>{availabilityTimeRangeSummary(model.availability_time_ranges)}</Tag>
-                      {modelAccess(model)}
-                    </div>
-                    <div className="responsive-data-card-actions">{modelActions(provider, model)}</div>
-                  </article>
-                ))}
-              </div>
-            ) : (
-              <Table
-                rowKey="id"
-                size="small"
-                columns={modelColumns(provider)}
-                dataSource={provider.models}
-                pagination={false}
-                scroll={{ x: 1500 }}
-                locale={{ emptyText: '暂无模型，点击下方按钮添加' }}
-              />
-            )}
-            <Button
-              type="dashed"
-              icon={<PlusOutlined />}
-              style={{ marginTop: 12 }}
-              onClick={() => openCreateModel(provider.id)}
-            >
-              添加模型
-            </Button>
-            </div>
-            <div style={{ marginTop: 24 }}>
-              <div style={{ display: (providerTabs[provider.id] ?? 'chat') === 'image' ? 'block' : 'none' }}>
-              <Space style={{ marginBottom: 8 }}><Text strong>图片模型</Text><Tag color={provider.image_protocol ? 'green' : 'default'}>{provider.image_protocol || '未配置图片端点'}</Tag></Space>
-              {imageModelList(provider)}
-              </div>
-            </div>
+            </Empty>
           </Card>
-        ))}
-      </Space>
+        ) : filteredProviderEntries.length === 0 ? (
+          <Card className="admin-modern-card">
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有符合筛选条件的供应商或模型" style={{ paddingBlock: 28 }}>
+              <Button onClick={handleResetFilters}>清空筛选条件</Button>
+            </Empty>
+          </Card>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {filteredProviderEntries.map(({ provider, chatModels, imageModels, isModelFiltered }) => {
+              const isCollapsed = !isModelFiltered && Boolean(collapsedProviders[provider.id])
+              const defaultTab: 'chat' | 'image' =
+                isModelFiltered && chatModels.length === 0 && imageModels.length > 0 ? 'image' : 'chat'
+              const currentTab = providerTabs[provider.id] ?? defaultTab
+              const totalImgCount = (provider.image_models ?? []).length
+              const hasTimeLimit = (provider.availability_time_ranges?.length ?? 0) > 0
+
+              return (
+                <section
+                  key={provider.id}
+                  className={`admin-model-provider-card amp-provider-card proto-${provider.provider_type}${provider.is_enabled ? '' : ' is-disabled'}${isCollapsed ? ' is-collapsed' : ''}`}
+                >
+                  <div className="amp-provider-head">
+                    <div className="amp-provider-head-main">
+                      <div className="amp-provider-title-row">
+                        <button
+                          type="button"
+                          className="amp-provider-collapse-btn"
+                          aria-label={isCollapsed ? `展开 ${provider.name}` : `折叠 ${provider.name}`}
+                          onClick={() =>
+                            setCollapsedProviders((prev) => ({ ...prev, [provider.id]: !prev[provider.id] }))
+                          }
+                        >
+                          {isCollapsed ? <RightOutlined style={{ fontSize: 11 }} /> : <DownOutlined style={{ fontSize: 11 }} />}
+                        </button>
+                        <span className={`amp-status-dot${provider.is_enabled ? '' : ' is-off'}`} />
+                        <span className="amp-provider-name">{provider.name}</span>
+                        <span className={`ui-pill ${providerProtocolTone(provider.provider_type)}`}>
+                          <span className="ui-pill-dot" />
+                          {isCompact ? providerProtocolShortLabel(provider.provider_type) : providerProtocolLabel(provider.provider_type)}
+                        </span>
+                        {!provider.is_enabled && <span className="ui-pill">已停用</span>}
+                        {hasTimeLimit && (
+                          <span className="ui-pill model-calls-mono">
+                            <ClockCircleOutlined style={{ fontSize: 10.5 }} />
+                            {availabilityTimeRangeSummary(provider.availability_time_ranges)}
+                          </span>
+                        )}
+                        {isCollapsed && (
+                          <span className="ui-count">
+                            {provider.models.length} 对话{totalImgCount > 0 ? ` · ${totalImgCount} 图片` : ''}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="amp-provider-meta-strip">
+                        <span className="amp-meta-item">
+                          <LinkOutlined style={{ fontSize: 11 }} />
+                          <Tooltip title={provider.base_url}>
+                            <span className="amp-meta-chip-text model-calls-mono">{provider.base_url}</span>
+                          </Tooltip>
+                          <Tooltip title="复制 Base URL">
+                            <button
+                              type="button"
+                              className="amp-copy-btn"
+                              aria-label={`复制 ${provider.name} 的 Base URL`}
+                              onClick={() => copyText(provider.base_url, 'Base URL')}
+                            >
+                              <CopyOutlined />
+                            </button>
+                          </Tooltip>
+                        </span>
+                        <span className="amp-meta-sep" aria-hidden="true">/</span>
+                        <span className="amp-meta-item">
+                          <KeyOutlined style={{ fontSize: 11 }} />
+                          <span className="model-calls-mono">{provider.api_key_masked}</span>
+                        </span>
+                        {!hasTimeLimit && !isCompact && (
+                          <>
+                            <span className="amp-meta-sep" aria-hidden="true">/</span>
+                            <span className="amp-meta-item">
+                              <ClockCircleOutlined style={{ fontSize: 11 }} />
+                              <span>全天可用</span>
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="amp-provider-actions">
+                      <Switch
+                        size="small"
+                        aria-label={`切换 Provider ${provider.name} 的启用状态`}
+                        checked={provider.is_enabled}
+                        onChange={(isEnabled) => void handleProviderEnabledChange(provider, isEnabled)}
+                      />
+                      <Button
+                        size="small"
+                        icon={<CloudDownloadOutlined />}
+                        loading={discoveringProviderId === provider.id}
+                        onClick={() => handleDiscoverModels(provider)}
+                      >
+                        获取模型
+                      </Button>
+                      <Button size="small" icon={<EditOutlined />} onClick={() => openEditProvider(provider)}>
+                        编辑
+                      </Button>
+                      <Popconfirm title="确认删除该 Provider 及其下所有模型？" onConfirm={() => handleDeleteProvider(provider)}>
+                        <Button size="small" danger icon={<DeleteOutlined />} aria-label={`删除 Provider ${provider.name}`}>
+                          {isCompact ? undefined : '删除'}
+                        </Button>
+                      </Popconfirm>
+                    </div>
+                  </div>
+
+                  {!isCollapsed && (
+                    <div className="amp-provider-body">
+                      <Tabs
+                        size={isCompact ? 'small' : 'middle'}
+                        activeKey={currentTab}
+                        onChange={(key) => setProviderTabs((tabs) => ({ ...tabs, [provider.id]: key as 'chat' | 'image' }))}
+                        items={[
+                          {
+                            key: 'chat',
+                            label: (
+                              <Space size={6}>
+                                <RobotOutlined />
+                                <span>对话模型</span>
+                                <span className="ui-count">
+                                  {isModelFiltered ? `${chatModels.length}/${provider.models.length}` : provider.models.length}
+                                </span>
+                              </Space>
+                            ),
+                          },
+                          {
+                            key: 'image',
+                            label: (
+                              <Space size={6}>
+                                <PictureOutlined />
+                                <span>图片模型</span>
+                                <span className="ui-count">
+                                  {isModelFiltered ? `${imageModels.length}/${totalImgCount}` : totalImgCount}
+                                </span>
+                              </Space>
+                            ),
+                          },
+                        ]}
+                      />
+
+                      {currentTab === 'chat' ? (
+                        <div>
+                          {isCompact ? (
+                            <div className="admin-card-list" aria-label={`${provider.name} 模型列表`}>
+                              {chatModels.length === 0 ? (
+                                <Empty
+                                  description={provider.models.length > 0 ? '没有匹配筛选条件的对话模型' : '暂无模型，点击下方按钮添加'}
+                                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                                  style={{ paddingBlock: 18 }}
+                                />
+                              ) : chatModels.map((model) => {
+                                const efforts = thinkingEfforts(model.thinking_config)
+                                const hasThinking = Object.keys(model.thinking_config ?? {}).length > 0
+                                return (
+                                  <article className="admin-record-card" key={model.id}>
+                                    <div className="admin-record-card-head">
+                                      <div className="amp-model-primary-cell">
+                                        <div className="amp-model-title-line">
+                                          <span>{model.display_name}</span>
+                                          {model.is_default && (
+                                            <span className="ui-pill is-blue"><StarFilled style={{ fontSize: 10 }} />默认</span>
+                                          )}
+                                        </div>
+                                        <div className="amp-model-id-line">
+                                          <span className="model-calls-mono">{model.model_name}</span>
+                                          <button
+                                            type="button"
+                                            className="amp-copy-btn"
+                                            aria-label={`复制模型名称 ${model.model_name}`}
+                                            onClick={() => copyText(model.model_name, '模型 ID')}
+                                          >
+                                            <CopyOutlined />
+                                          </button>
+                                        </div>
+                                      </div>
+                                      <Space size={6}>
+                                        {!model.is_default && (
+                                          <Button size="small" type="link" style={{ paddingInline: 0 }} onClick={() => handleSetDefault(model)}>
+                                            设默认
+                                          </Button>
+                                        )}
+                                        <Switch
+                                          size="small"
+                                          aria-label={`切换模型 ${model.display_name} 的启用状态`}
+                                          checked={model.is_enabled}
+                                          onChange={(isEnabled) => void handleModelEnabledChange(model, isEnabled)}
+                                        />
+                                      </Space>
+                                    </div>
+                                    {model.description && (
+                                      <Text type="secondary" style={{ fontSize: 12, lineHeight: 1.45 }}>{model.description}</Text>
+                                    )}
+                                    <div className="admin-record-metrics">
+                                      <div className="admin-record-metric">
+                                        <span className="admin-record-metric-label">上下文（入/出）</span>
+                                        <span className="admin-record-metric-val model-calls-mono">
+                                          {formatKTokens(model.context_compaction_threshold_tokens)} / {formatKTokens(model.max_output_tokens)}
+                                        </span>
+                                      </div>
+                                      <div className="admin-record-metric">
+                                        <span className="admin-record-metric-label">可用时段</span>
+                                        <span className="admin-record-metric-val">
+                                          {availabilityTimeRangeSummary(model.availability_time_ranges)}
+                                        </span>
+                                      </div>
+                                      <div className="admin-record-metric">
+                                        <span className="admin-record-metric-label">使用范围</span>
+                                        <span className="admin-record-metric-val">
+                                          {model.access_mode === 'all'
+                                            ? '所有用户'
+                                            : model.allowed_user_ids.length + model.allowed_group_ids.length === 0
+                                              ? '仅管理员'
+                                              : `受限(${model.allowed_user_ids.length}人/${model.allowed_group_ids.length}组)`}
+                                        </span>
+                                      </div>
+                                    </div>
+                                    <div className="admin-record-card-badges">
+                                      <span className={`ui-pill${model.is_multimodal ? ' is-emerald' : ''}`}>
+                                        {model.is_multimodal ? '多模态' : '文本'}
+                                      </span>
+                                      {model.prompt_cache_enabled && <span className="ui-pill is-amber">提示缓存</span>}
+                                      <span className="ui-pill">
+                                        {model.supports_disabled_thinking ? '可关思考' : '固定思考'}
+                                      </span>
+                                      {hasThinking ? (
+                                        efforts.length > 0
+                                          ? <span className="ui-pill is-blue">思考：{efforts.join('/')}</span>
+                                          : <span className="ui-pill is-blue">推理已配</span>
+                                      ) : (
+                                        <span className="ui-pill">自动推理</span>
+                                      )}
+                                      {!model.is_enabled && <span className="ui-pill">已停用</span>}
+                                    </div>
+                                    <div className="admin-record-card-foot">
+                                      {modelActions(provider, model, true)}
+                                    </div>
+                                  </article>
+                                )
+                              })}
+                            </div>
+                          ) : (
+                            <Table
+                              rowKey="id"
+                              size="small"
+                              className="model-calls-table"
+                              columns={modelColumns(provider)}
+                              dataSource={chatModels}
+                              pagination={false}
+                              scroll={{ x: 'max-content' }}
+                              locale={{
+                                emptyText: (
+                                  <Empty
+                                    image={Empty.PRESENTED_IMAGE_SIMPLE}
+                                    description={provider.models.length > 0 ? '没有匹配筛选条件的对话模型' : '暂无模型，点击下方按钮添加'}
+                                  />
+                                ),
+                              }}
+                            />
+                          )}
+                          <div className="amp-section-footer">
+                            <Button
+                              type="dashed"
+                              size="small"
+                              icon={<PlusOutlined />}
+                              onClick={() => openCreateModel(provider.id)}
+                            >
+                              添加模型
+                            </Button>
+                            {isModelFiltered && (
+                              <Text type="secondary" style={{ fontSize: 12 }}>
+                                已按关键词筛选，显示 {chatModels.length} / {provider.models.length} 个对话模型
+                              </Text>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        imageModelList(provider, isModelFiltered ? imageModels : undefined)
+                      )}
+                    </div>
+                  )}
+                </section>
+              )
+            })}
+          </div>
+        )}
+      </Spin>
 
       <Modal
         title={editingProvider ? `编辑 Provider：${editingProvider.name}` : '新增 Provider'}
         open={providerModalOpen}
         className="admin-model-modal"
+        width={isCompact ? 'calc(100vw - 24px)' : 580}
+        centered
         onCancel={() => setProviderModalOpen(false)}
         onOk={handleSaveProvider}
         confirmLoading={savingProvider}
@@ -1074,6 +1728,9 @@ export default function AdminModelsPage() {
       <Modal
         title={editingImageModel ? `编辑图片模型：${editingImageModel.display_name}` : '添加图片模型'}
         open={imageModelModalProviderId !== null}
+        className="admin-model-modal"
+        width={isCompact ? 'calc(100vw - 24px)' : 580}
+        centered
         onCancel={() => setImageModelModalProviderId(null)}
         onOk={handleSaveImageModel}
         confirmLoading={savingImageModel}
@@ -1098,6 +1755,8 @@ export default function AdminModelsPage() {
         title="从模型预设添加"
         open={presetModalOpen}
         className="admin-model-modal"
+        width={isCompact ? 'calc(100vw - 24px)' : 640}
+        centered
         onCancel={() => setPresetModalOpen(false)}
         onOk={handleInstallPreset}
         confirmLoading={installingPreset}
@@ -1156,19 +1815,27 @@ export default function AdminModelsPage() {
           {presetDiscovery && installableModels.length > 0 && (
             <Form.Item name="model_names" label={`选择要添加的模型（${presetDiscovery.source}）`} rules={[{ required: true, message: '至少选择一个模型' }]}>
               <Checkbox.Group style={{ width: '100%' }}>
-                <Space orientation="vertical" size={8} style={{ width: '100%', maxHeight: 300, overflowY: 'auto' }}>
+                <div className="amp-discover-list" style={{ width: '100%', maxHeight: 300 }}>
                   {installableModels.map((model) => (
-                    <Checkbox key={model.model_name} value={model.model_name}>
-                      {model.display_name}
-                      <Text type="secondary" style={{ marginLeft: 8 }}>{model.model_name}</Text>
-                       {model.thinking_efforts.length > 0 && <Tag color="cyan" style={{ marginLeft: 8 }}>思考强度</Tag>}
-                       {Boolean(model.thinking_config.enabled) && model.thinking_efforts.length === 0 ? <Tag color="cyan" style={{ marginLeft: 8 }}>可开关思考</Tag> : null}
-                       <Tag color={model.context_window_source === '供应商接口' ? 'green' : 'gold'} style={{ marginLeft: 8 }}>
-                         输入 {formatKTokens(model.context_compaction_threshold_tokens)} / 输出 {formatKTokens(model.max_output_tokens)}
-                       </Tag>
-                    </Checkbox>
+                    <div key={model.model_name} className="amp-discover-item">
+                      <Checkbox value={model.model_name} style={{ width: '100%' }}>
+                        <div className="amp-discover-item-content">
+                          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                            <strong>{model.display_name}</strong>
+                            <Text type="secondary" className="model-calls-mono" style={{ fontSize: 11.5 }}>{model.model_name}</Text>
+                          </div>
+                          <Space size={[4, 4]} wrap>
+                            {model.thinking_efforts.length > 0 && <Tag color="cyan" style={{ marginInlineEnd: 0 }}>思考强度</Tag>}
+                            {Boolean(model.thinking_config.enabled) && model.thinking_efforts.length === 0 ? <Tag color="cyan" style={{ marginInlineEnd: 0 }}>可开关思考</Tag> : null}
+                            <Tag color={model.context_window_source === '供应商接口' ? 'green' : 'gold'} style={{ marginInlineEnd: 0 }}>
+                              入 {formatKTokens(model.context_compaction_threshold_tokens)} / 出 {formatKTokens(model.max_output_tokens)}
+                            </Tag>
+                          </Space>
+                        </div>
+                      </Checkbox>
+                    </div>
                   ))}
-                </Space>
+                </div>
               </Checkbox.Group>
             </Form.Item>
           )}
@@ -1191,7 +1858,8 @@ export default function AdminModelsPage() {
         okText="添加选中模型"
         okButtonProps={{ disabled: selectedDiscoveredModels.length === 0 }}
         confirmLoading={importingModels}
-        width={680}
+        width={isCompact ? 'calc(100vw - 24px)' : 680}
+        centered
         destroyOnHidden
       >
         {discovery?.warning && <Alert type="warning" showIcon message={discovery.warning} style={{ marginBottom: 16 }} />}
@@ -1231,29 +1899,41 @@ export default function AdminModelsPage() {
                   已选 {selectedDiscoveredModels.length} / 可添加 {selectableDiscoveredModelCount}
                 </Text>
               </div>
-              <div style={{ maxHeight: 350, overflowY: 'auto' }}>
+              <div className="amp-discover-list">
                 {filteredDiscoveredModels.length > 0 ? (
-                  <Space orientation="vertical" size={8} style={{ width: '100%' }}>
-                    {filteredDiscoveredModels.map((model: DiscoveredModelItem) => {
-                      const exists = existingDiscoveredModelNames.has(model.model_name)
-                      return (
+                  filteredDiscoveredModels.map((model: DiscoveredModelItem) => {
+                    const exists = existingDiscoveredModelNames.has(model.model_name)
+                    const isSelected = selectedDiscoveredModelNames.has(model.model_name)
+                    return (
+                      <div
+                        key={model.model_name}
+                        className={`amp-discover-item${exists ? ' is-exists' : ''}${isSelected ? ' is-selected' : ''}`}
+                      >
                         <Checkbox
-                          key={model.model_name}
-                          checked={selectedDiscoveredModelNames.has(model.model_name)}
+                          checked={isSelected}
                           disabled={exists}
+                          style={{ width: '100%' }}
                           onChange={(event) => handleToggleDiscoveredModel(model.model_name, event.target.checked)}
                         >
-                          {model.display_name}
-                          <Text type="secondary" style={{ marginLeft: 8 }}>{model.model_name}</Text>
-                          {exists && <Tag style={{ marginLeft: 8 }}>已添加</Tag>}
-                          {model.thinking_efforts.length > 0 && <Tag color="cyan" style={{ marginLeft: 8 }}>{model.thinking_efforts.join(' / ')}</Tag>}
-                          <Tag color={model.context_window_source === '供应商接口' ? 'green' : 'gold'} style={{ marginLeft: 8 }}>
-                            输入 {formatKTokens(model.context_compaction_threshold_tokens)} / 输出 {formatKTokens(model.max_output_tokens)}
-                          </Tag>
+                          <div className="amp-discover-item-content">
+                            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                              <strong>{model.display_name}</strong>
+                              <Text type="secondary" className="model-calls-mono" style={{ fontSize: 11.5 }}>{model.model_name}</Text>
+                              {exists && <Tag style={{ marginInlineEnd: 0 }}>已添加</Tag>}
+                            </div>
+                            <Space size={[4, 4]} wrap>
+                              {model.thinking_efforts.length > 0 && (
+                                <Tag color="cyan" style={{ marginInlineEnd: 0 }}>{model.thinking_efforts.join(' / ')}</Tag>
+                              )}
+                              <Tag color={model.context_window_source === '供应商接口' ? 'green' : 'gold'} style={{ marginInlineEnd: 0 }}>
+                                入 {formatKTokens(model.context_compaction_threshold_tokens)} / 出 {formatKTokens(model.max_output_tokens)}
+                              </Tag>
+                            </Space>
+                          </div>
                         </Checkbox>
-                      )
-                    })}
-                  </Space>
+                      </div>
+                    )
+                  })
                 ) : (
                   <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的模型" />
                 )}
@@ -1267,7 +1947,8 @@ export default function AdminModelsPage() {
         title={editingModel ? `编辑模型：${editingModel.display_name}` : '添加模型'}
         open={modelModalProviderId !== null}
         className="admin-model-modal admin-model-editor-modal"
-        width={1120}
+        width={isCompact ? 'calc(100vw - 16px)' : 1080}
+        centered
         onCancel={() => {
           setModelModalProviderId(null)
           setEditingModel(null)
@@ -1414,6 +2095,8 @@ export default function AdminModelsPage() {
         title={accessModalModel ? `模型权限：${accessModalModel.display_name}` : '模型权限'}
         open={Boolean(accessModalModel)}
         className="admin-model-modal"
+        width={isCompact ? 'calc(100vw - 24px)' : 540}
+        centered
         onCancel={() => setAccessModalModel(null)}
         onOk={handleSaveModelAccess}
         confirmLoading={savingAccess}

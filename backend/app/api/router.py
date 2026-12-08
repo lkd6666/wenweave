@@ -2,7 +2,7 @@
 在此处 include 即可，main.py 不需要再改动。"""
 from fastapi import APIRouter
 
-from app.api.routes import ai_providers, article_typography, auth, branding, chat, compliance, document_groups, document_shares, documents, gzh_themes, image_generations, image_library, image_searches, layout_references, models, operation_logs, storage, template_library, user_groups, users, wechat_accounts, workbench, workboard
+from app.api.routes import ai_providers, article_typography, auth, branding, chat, compliance, concurrency, document_groups, document_shares, documents, gzh_themes, image_generations, image_library, image_searches, layout_references, model_calls, models, operation_logs, storage, template_library, user_groups, users, wechat_accounts, workbench, workboard
 
 api_router = APIRouter()
 api_router.include_router(auth.router)
@@ -31,3 +31,5 @@ api_router.include_router(template_library.router)
 api_router.include_router(wechat_accounts.router)
 api_router.include_router(workboard.router)
 api_router.include_router(operation_logs.router)
+api_router.include_router(concurrency.router)
+api_router.include_router(model_calls.router)

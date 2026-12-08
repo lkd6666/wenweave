@@ -146,6 +146,17 @@ class AgentRunManager:
     def set_task(self, run_id: str, task: asyncio.Task[None]) -> None:
         self.create(run_id).task = task
 
+    def prepare_resume(self, run_id: str) -> LiveAgentRun:
+        """Reset local pause/started state before scheduling a resumed run task."""
+        run = self.create(run_id)
+        run.status = "pending"
+        run.started = False
+        run.cancel_requested = False
+        if run.cancel_watch_task and not run.cancel_watch_task.done():
+            run.cancel_watch_task.cancel()
+            run.cancel_watch_task = None
+        return run
+
     def _claim_started(self, run_id: str) -> bool | None:
         """Claim a pending run. ``None`` means another live worker owns it."""
         now = _utcnow()
@@ -221,13 +232,15 @@ class AgentRunManager:
             return False, status == "cancelling" or row.cancel_requested_at is not None
 
     async def _watch_control(self, run_id: str) -> None:
-        try:
-            last_lease_renewal = monotonic()
-            while True:
+        last_lease_renewal = monotonic()
+        consecutive_errors = 0
+        while True:
+            try:
                 await asyncio.sleep(EVENT_POLL_INTERVAL_SECONDS)
                 now = monotonic()
                 renew_lease = now - last_lease_renewal >= self.lease_renew_interval_seconds
                 control = await asyncio.to_thread(self._read_control, run_id, renew_lease=renew_lease)
+                consecutive_errors = 0
                 if renew_lease:
                     last_lease_renewal = now
                 if control is None:
@@ -242,10 +255,20 @@ class AgentRunManager:
                     if run.task and not run.task.done():
                         run.task.cancel()
                     return
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - the task continues and publish still renews the lease.
-            logger.exception("agent_run_control_watch_failed run=%s", run_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - retry transient DB errors so the lease keeps renewing.
+                consecutive_errors += 1
+                if consecutive_errors in {1, 5} or consecutive_errors % 20 == 0:
+                    logger.exception(
+                        "agent_run_control_watch_failed run=%s consecutive_errors=%s",
+                        run_id,
+                        consecutive_errors,
+                    )
+                run = self._runs.get(run_id)
+                if run is None or run.status in TERMINAL_STATUSES | WAITING_STATUSES:
+                    return
+                await asyncio.sleep(min(5.0, EVENT_POLL_INTERVAL_SECONDS * min(consecutive_errors, 5)))
 
     @staticmethod
     def _payload_bytes(data: dict[str, Any]) -> int:
@@ -696,12 +719,21 @@ class AgentRunManager:
         if run and (run.eviction_task is None or run.eviction_task.done()):
             run.eviction_task = asyncio.create_task(self._evict_after_ttl(run_id))
 
-    async def mark_waiting(self, run_id: str) -> None:
+    async def mark_waiting(
+        self,
+        run_id: str,
+        *,
+        expected_task: asyncio.Task[None] | None = None,
+    ) -> None:
         """Stop local execution while retaining the durable run for a reply."""
         run = self._runs.get(run_id)
         if run:
             await self.flush(run_id)
             async with run.condition:
+                # A fast user reply can schedule a new resumed task before the
+                # pausing task reaches mark_waiting. Do not clobber the new task.
+                if expected_task is not None and run.task is not None and run.task is not expected_task:
+                    return
                 run.status = "waiting_for_input"
                 run.started = False
                 run.task = None

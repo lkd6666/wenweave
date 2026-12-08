@@ -41,6 +41,10 @@ from app.schemas.ai_provider import (
     TestConnectionResult,
 )
 from app.services.ai_client.factory import build_ai_client
+from app.services.ai_client.gemini_native import (
+    normalize_gemini_base_url,
+    normalize_gemini_thinking_config_map,
+)
 from app.services.model_presets import (
     AUTH_STYLE_API_KEY,
     AUTH_STYLE_BEARER,
@@ -107,10 +111,12 @@ def _anthropic_thinking_config(thinking_config: dict[str, Any]) -> dict[str, Any
     return anthropic_adaptive_thinking_config(selected_efforts, str(default_effort or ""))
 
 
-def _thinking_config_for_provider(provider: AIProvider, thinking_config: dict[str, Any] | None) -> dict[str, Any]:
+def _thinking_config_for_provider(provider: AIProvider, thinking_config: dict[str, Any] | None, *, model_name: str = "") -> dict[str, Any]:
     config = _effective_thinking_config(provider.base_url, thinking_config)
     if provider.provider_type == ProviderType.ANTHROPIC:
         return _anthropic_thinking_config(config)
+    if provider.provider_type == ProviderType.GEMINI_NATIVE:
+        return normalize_gemini_thinking_config_map(config, model_name=model_name)
     return config
 
 
@@ -413,7 +419,7 @@ async def _fetch_connection_models(
         params: dict[str, Any] = {"limit": 100}
     elif adapter == "gemini_native":
         headers = {"x-goog-api-key": api_key}
-        url = config.get("url") or f"{base_url.rstrip('/')}{config.get('path', '/models')}"
+        url = config.get("url") or f"{normalize_gemini_base_url(base_url)}{config.get('path', '/models')}"
         params = {"pageSize": 100}
     elif adapter == "volcengine_ark":
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
@@ -693,7 +699,7 @@ def create_model(provider_id: int, payload: ModelCreate, db: Session = Depends(g
         max_output_tokens=payload.max_output_tokens,
         tool_result_max_tokens=payload.tool_result_max_tokens,
     )
-    thinking_config = _thinking_config_for_provider(provider, payload.thinking_config)
+    thinking_config = _thinking_config_for_provider(provider, payload.thinking_config, model_name=payload.model_name)
     _validate_default_thinking_effort(thinking_config, payload.default_thinking_effort)
     _validate_prompt_cache_provider(provider, payload.prompt_cache_enabled)
 
@@ -746,6 +752,7 @@ def update_model(model_id: int, payload: ModelUpdate, db: Session = Depends(get_
     thinking_config = _thinking_config_for_provider(
         model.provider,
         payload.thinking_config if payload.thinking_config is not None else model.thinking_config,
+        model_name=model.model_name,
     )
     default_thinking_effort = (
         payload.default_thinking_effort
@@ -887,7 +894,7 @@ def create_models_bulk(
             context_compaction_threshold_tokens=item.context_compaction_threshold_tokens,
             max_output_tokens=item.max_output_tokens,
             tool_result_max_tokens=item.tool_result_max_tokens,
-            thinking_config=_thinking_config_for_provider(provider, item.thinking_config),
+            thinking_config=_thinking_config_for_provider(provider, item.thinking_config, model_name=item.model_name),
             is_enabled=item.is_enabled,
             availability_time_ranges=[time_range.model_dump() for time_range in item.availability_time_ranges],
             is_multimodal=item.is_multimodal,
@@ -992,31 +999,62 @@ def delete_image_model(model_id: int, db: Session = Depends(get_db)) -> None:
 
 @router.post("/{provider_id}/test", response_model=TestConnectionResult)
 async def test_provider_connection(
-    provider_id: int, payload: TestConnectionRequest, db: Session = Depends(get_db)
+    provider_id: int,
+    payload: TestConnectionRequest,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
 ) -> TestConnectionResult:
+    from app.models.model_call_record import ModelCallSource
+    from app.services.model_call_accounting import ModelCallTracker
+
     provider = db.get(AIProvider, provider_id)
     if not provider:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Provider 不存在")
 
+    matched_model = (
+        db.query(AIModel)
+        .filter(AIModel.provider_id == provider.id, AIModel.model_name == payload.model_name)
+        .first()
+    )
+    tracker = ModelCallTracker(
+        model_id=int(matched_model.id) if matched_model is not None else 0,
+        user_id=int(admin.id),
+        username=admin.username,
+        user_display_name=admin.display_name or admin.username,
+        provider_id=int(provider.id),
+        provider_name=provider.name,
+        provider_type=provider.provider_type.value,
+        model_name=payload.model_name,
+        model_display_name=(matched_model.display_name if matched_model is not None else payload.model_name),
+        source=ModelCallSource.CONNECTION_TEST,
+        source_id=f"provider:{provider.id}",
+        reasoning_effort="off",
+        is_stream=False,
+    )
     client = build_ai_client(provider)
     start = time.monotonic()
     try:
         result = await client.chat(
             model=payload.model_name,
             messages=[{"role": "user", "content": "This is a connectivity test. Reply with exactly one word: pong"}],
-            max_tokens=8,
+            max_tokens=128,
         )
         latency_ms = int((time.monotonic() - start) * 1000)
+        usage_payload = getattr(result, "usage", None)
+        tracker.complete(usage_payload if isinstance(usage_payload, dict) else None, http_status=200)
         return TestConnectionResult(
             success=True,
             message=f"连接成功（{latency_ms} ms），模型返回：{result.content.strip()[:80] or '(空)'}",
             latency_ms=latency_ms,
         )
     except httpx.HTTPStatusError as e:
+        tracker.fail(e, http_status=e.response.status_code)
         return TestConnectionResult(
             success=False, message=f"HTTP {e.response.status_code}: {e.response.text[:300]}"
         )
     except httpx.RequestError as e:
+        tracker.fail(e)
         return TestConnectionResult(success=False, message=f"网络请求失败: {e}")
     except Exception as e:  # noqa: BLE001 兜底捕获，避免第三方 SDK/接口的未知异常导致 500
+        tracker.fail(e)
         return TestConnectionResult(success=False, message=f"未知错误: {e}")

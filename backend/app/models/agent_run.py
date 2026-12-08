@@ -69,6 +69,8 @@ class AgentRun(Base):
     cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     worker_pid: Mapped[int | None] = mapped_column(Integer, nullable=True)
     last_phase: Mapped[str] = mapped_column(String(64), nullable=False, default="", server_default="")
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=50, server_default="50")
+    model_id: Mapped[int | None] = mapped_column(ID_TYPE, nullable=True)
     last_progress_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     event_sequence: Mapped[int] = mapped_column(nullable=False, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

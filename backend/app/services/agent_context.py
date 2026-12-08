@@ -71,15 +71,29 @@ CURRENT_DOCUMENT_TOOL_NAMES = {
 }
 
 
+_NON_VISIBLE_BLOCK_TYPES = frozenset({
+    "thinking",
+    "reasoning",
+    "redacted_thinking",
+    "thinking_delta",
+    "reasoning_content",
+    "signature_delta",
+})
+
+
 def _content_text(value: Any) -> str:
     if isinstance(value, str):
         return value
     if isinstance(value, list):
-        return "".join(
-            item if isinstance(item, str) else str(item.get("text", ""))
-            for item in value
-            if isinstance(item, (str, dict))
-        )
+        parts: list[str] = []
+        for item in value:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("text"), str):
+                if str(item.get("type") or "").strip().lower() in _NON_VISIBLE_BLOCK_TYPES:
+                    continue
+                parts.append(item["text"])
+        return "".join(parts)
     return ""
 
 
@@ -297,6 +311,7 @@ class ContextRecord:
         include_images: bool = False,
         article_urls: dict[str, str] | None = None,
         preserve_tool_history: bool = False,
+        provider_type: str = "",
     ) -> BaseMessage:
         if self.kind == ContextEventKind.USER.value:
             suffix = attachment_text_suffix(self.image_attachments, include_images) + attachment_reference_text(self.image_attachments, article_urls=article_urls)
@@ -321,9 +336,51 @@ class ContextRecord:
             for call in calls
             if isinstance(call, dict) and call.get("id")
         ]
+        additional_kwargs: dict[str, Any] = {}
         reasoning = self.payload.get("reasoning_content")
-        return AIMessage(content=self.content, tool_calls=normalised_calls,
-                         additional_kwargs={"reasoning_content": reasoning} if isinstance(reasoning, str) else {})
+        if isinstance(reasoning, str):
+            additional_kwargs["reasoning_content"] = reasoning
+        if provider_type == "gemini_native":
+            raw_sigs = self.payload.get("gemini_thought_signatures")
+            if isinstance(raw_sigs, dict):
+                sigs = {
+                    str(key): value
+                    for key, value in raw_sigs.items()
+                    if key is not None and str(key) and isinstance(value, str) and value
+                }
+                if sigs:
+                    additional_kwargs["gemini_thought_signatures"] = sigs
+        message_content: str | list[dict[str, Any]] = self.content
+        response_metadata: dict[str, Any] = {}
+        if preserve_tool_history and provider_type == "anthropic":
+            raw_blocks = self.payload.get("anthropic_thinking_blocks")
+            if isinstance(raw_blocks, list):
+                restored_blocks: list[dict[str, Any]] = []
+                for block in raw_blocks:
+                    if not isinstance(block, dict):
+                        continue
+                    btype = str(block.get("type") or "").strip().lower()
+                    if btype == "thinking" and isinstance(block.get("signature"), str) and block["signature"].strip():
+                        restored_blocks.append(
+                            {
+                                "type": "thinking",
+                                "thinking": block["thinking"] if isinstance(block.get("thinking"), str) else "",
+                                "signature": block["signature"],
+                            }
+                        )
+                    elif btype == "redacted_thinking" and isinstance(block.get("data"), str) and block["data"].strip():
+                        restored_blocks.append({"type": "redacted_thinking", "data": block["data"]})
+                if restored_blocks:
+                    if self.content:
+                        restored_blocks.append({"type": "text", "text": self.content})
+                    message_content = restored_blocks
+                    response_metadata["model_provider"] = "anthropic"
+        return AIMessage(
+            content=message_content,
+            tool_calls=normalised_calls,
+            additional_kwargs=additional_kwargs,
+            response_metadata=response_metadata,
+        )
 
     def compact_line(self) -> str:
         event_ref = f"event:{self.id}"
@@ -446,6 +503,7 @@ class AgentContextBuilder:
         self.session_id = session_id
         self.model = model
         provider_type = getattr(getattr(getattr(model, "provider", None), "provider_type", None), "value", "")
+        self.provider_type = str(provider_type or "")
         self.preserve_tool_history = bool(getattr(model, "prompt_cache_enabled", False)) and provider_type in {
             "openai_compatible", "openai_responses", "anthropic"}
         self.workspace = workspace
@@ -777,7 +835,8 @@ class AgentContextBuilder:
         # revisions, accounting fields and other data never sent to a model).
         message = record.to_message(self.workspace.revision, self.tool_result_max_tokens,
             include_images=self.model.is_multimodal, article_urls=self.article_image_urls,
-            preserve_tool_history=self.preserve_tool_history)
+            preserve_tool_history=self.preserve_tool_history,
+            provider_type=self.provider_type)
         tokens = estimate_tokens(_content_text(message.content))
         reasoning = message.additional_kwargs.get("reasoning_content")
         if isinstance(reasoning, str):
@@ -1314,6 +1373,7 @@ source_refs 只能使用事件文本中明确出现的 event:<id>，或工具行
                     include_images=self.model.is_multimodal,
                     article_urls=self.article_image_urls,
                     preserve_tool_history=self.preserve_tool_history,
+                    provider_type=self.provider_type,
                 )
                 for record in active
             ],

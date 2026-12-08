@@ -219,7 +219,7 @@ function hasExplicitUpstreamMarker(text: string): boolean {
 
 function isLocalBusinessMessage(text: string): boolean {
   return (
-    /主题严格校验未通过|HTML\s*结构检查|组件缺少|运行期间文档已被手动或外部修改|当前推文正在由\s*AI\s*编辑|已被其他操作|已停止本轮操作|服务已重启，未完成的\s*Agent\s*已停止|服务重启中断了图片生成|本轮使用的模型已被删除|请先恢复该对话|请先保存正文|单张图片不能超过|每次可上传|不支持的文件|文件大小|请选择.*模型|没有获取到可添加的模型|并发上限|每分钟最多|终态保存暂时不可用|运行所有权已失效|无法暂停本轮排版|请先配置/i.test(text)
+    /主题严格校验未通过|HTML\s*结构检查|组件缺少|运行期间文档已被手动或外部修改|当前推文正在由\s*AI\s*编辑|已被其他操作|已停止本轮操作|服务已重启，未完成的\s*Agent\s*已停止|Agent\s*工作进程心跳已超时|服务重启中断了图片生成|本轮使用的模型已被删除|请先恢复该对话|请先保存正文|单张图片不能超过|每次可上传|不支持的文件|文件大小|请选择.*模型|没有获取到可添加的模型|并发上限|每分钟最多|终态保存暂时不可用|运行所有权已失效|无法暂停本轮排版|请先配置/i.test(text)
   )
 }
 
@@ -347,6 +347,20 @@ export function formatUserError(error: unknown, options: FormatUserErrorOptions 
         title: '主题未通过规范检查',
         summary,
         category: 'validation',
+        isUpstream: false,
+        suggestSwitchModel: false,
+        statusCode,
+        rawDetail: hasReadableRawDetail(raw, summary),
+      }
+    }
+    if (/Agent\s*工作进程心跳已超时/.test(core)) {
+      const summary = core.length <= SHORT_FRIENDLY_THRESHOLD
+        ? core
+        : '后台执行进程心跳超时，未完成的操作已自动停止，请重新执行本轮操作。'
+      return {
+        title: '任务心跳超时已中断',
+        summary,
+        category: 'service',
         isUpstream: false,
         suggestSwitchModel: false,
         statusCode,
@@ -757,6 +771,13 @@ export function splitAssistantFailureContent(content: string): SplitAssistantFai
 
   if (/^Agent\s*执行失败\s*[:：]\s*/i.test(trimmed)) {
     return { bodyContent: '', failureMessage: trimmed }
+  }
+
+  const recoveryMatch = /(?:^|\n\n)((?:Agent\s*工作进程心跳已超时|服务已重启，未完成的\s*Agent\s*已停止)[\s\S]+)$/.exec(trimmed)
+  if (recoveryMatch) {
+    const failureMessage = recoveryMatch[1].trim()
+    const bodyContent = trimmed.slice(0, recoveryMatch.index).trim()
+    return { bodyContent, failureMessage: failureMessage || null }
   }
 
   return { bodyContent: trimmed, failureMessage: null }

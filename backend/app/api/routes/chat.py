@@ -6,6 +6,7 @@ import copy
 import json
 import math
 import logging
+import os
 import re
 from datetime import datetime, timedelta, timezone
 from time import perf_counter
@@ -100,6 +101,8 @@ from app.services.chat_agent import (
     build_chat_model,
     build_compaction_model,
     build_agent_prompt_cache_key,
+    build_anthropic_metadata_user_id,
+    infer_loaded_tool_groups_from_history,
     article_typography_prompt,
     claim_thinking_capability_fallback_data,
     context_budget_prompt,
@@ -137,6 +140,8 @@ from app.services.layout_reference import (
     session_layout_reference_summary,
 )
 from app.services.model_access import can_access_image_model, can_access_model
+from app.models.concurrency_settings import DEFAULT_USER_PRIORITY
+from app.services.concurrency import require_agent_capacity
 from app.services.model_call_accounting import ModelCallTracker
 from app.services.tool_output_store import ToolOutputStore
 from app.services.gzh_theme import (
@@ -1310,43 +1315,9 @@ def _agent_start_cutoff(db: Session) -> datetime:
     return datetime.now(timezone.utc) - timedelta(minutes=1)
 
 
-def _require_agent_capacity(db: Session, user_id: int, *, resume: bool = False) -> None:
+def _require_agent_capacity(db: Session, user_id: int, *, resume: bool = False):
     """Shared admission gate, serialized across documents and workers."""
-    gate = db.query(AppRuntimeLock).filter(AppRuntimeLock.name == "agent-admission").with_for_update().first()
-    if gate is None:
-        # A fresh deployment creates this during bootstrap. Keep a defensive
-        # error instead of permitting an unbounded race if bootstrap was
-        # interrupted midway.
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Agent 准入服务正在初始化")
-    if db.get_bind().dialect.name == "sqlite":
-        db.query(AppRuntimeLock).filter_by(name=gate.name).update({"name": gate.name})
-    active_query = db.query(AgentRun).filter(AgentRun.status.in_(EXECUTING_RUN_STATUSES))
-    if active_query.count() >= max(1, settings.CHAT_AGENT_MAX_CONCURRENT_RUNS):
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Agent 当前繁忙，请稍后重试",
-            headers={"Retry-After": "5"},
-        )
-    if active_query.filter(AgentRun.user_id == user_id).count() >= max(1, settings.CHAT_AGENT_MAX_CONCURRENT_RUNS_PER_USER):
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="你已有过多 Agent 正在执行，请等待完成后再试",
-            headers={"Retry-After": "5"},
-        )
-    if resume:
-        return
-    one_minute_ago = _agent_start_cutoff(db)
-    if (
-        db.query(AgentRun)
-        .filter(AgentRun.user_id == user_id, AgentRun.created_at >= one_minute_ago)
-        .count()
-        >= max(1, settings.CHAT_AGENT_STARTS_PER_MINUTE)
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Agent 启动过于频繁，请稍后再试",
-            headers={"Retry-After": "60"},
-        )
+    return require_agent_capacity(db, user_id, resume=resume)
 
 
 def _require_idle_document(db: Session, document_id: int) -> None:
@@ -2592,6 +2563,15 @@ def get_chat_context(
             user_id=current_user.id,
             source=ModelCallSource.AGENT_CONTEXT_COMPACTION,
             source_id=f"session:{session.id}",
+            provider_id=model.provider_id,
+            provider_name=model.provider.name if model.provider else "",
+            provider_type=model.provider.provider_type.value if model.provider else "",
+            model_name=model.model_name,
+            model_display_name=model.display_name,
+            document_id=document.id,
+            document_title=document.title,
+            reasoning_effort="off",
+            is_stream=False,
         ),
         tool_schema_tokens=editor_tool_schema_tokens(
             model.provider.provider_type.value,
@@ -2757,6 +2737,15 @@ async def compact_chat_context(
             user_id=current_user.id,
             source=ModelCallSource.AGENT_CONTEXT_COMPACTION,
             source_id=f"session:{session.id}",
+            provider_id=model.provider_id,
+            provider_name=model.provider.name if model.provider else "",
+            provider_type=model.provider.provider_type.value if model.provider else "",
+            model_name=model.model_name,
+            model_display_name=model.display_name,
+            document_id=document.id,
+            document_title=document.title,
+            reasoning_effort="off",
+            is_stream=False,
         ),
         tool_schema_tokens=editor_tool_schema_tokens(
             model.provider.provider_type.value,
@@ -2910,7 +2899,9 @@ async def start_chat_run(
     active_run = _active_run_for_document(db, document.id)
     if active_run:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="当前推文已有正在执行的 Agent，请等待完成或先停止")
-    _require_agent_capacity(db, current_user.id)
+    admission_policy = _require_agent_capacity(db, current_user.id)
+    raw_priority = getattr(admission_policy, "priority", None)
+    run_priority = raw_priority if isinstance(raw_priority, int) and not isinstance(raw_priority, bool) else DEFAULT_USER_PRIORITY
 
     chat_session = _get_chat_session(db, document.id, payload.session_id, allow_archived=False)
 
@@ -3099,6 +3090,9 @@ async def start_chat_run(
         payload.thinking_mode,
         payload.thinking_effort,
         prompt_cache_key=build_agent_prompt_cache_key(model.provider, model, current_user.id),
+        anthropic_user_id=build_anthropic_metadata_user_id(
+            model.provider, model, current_user.id, chat_session.id
+        ),
     )
     compaction_model = build_compaction_model(model.provider, model)
     user_message = ChatMessage(
@@ -3136,6 +3130,8 @@ async def start_chat_run(
         client_request_id=payload.client_request_id,
         origin_client_ip=origin_metadata.client_ip,
         origin_user_agent=origin_metadata.user_agent,
+        priority=run_priority,
+        model_id=model.id,
         status=AgentRunStatus.PENDING,
         owner_id=agent_run_manager.worker_id,
         heartbeat_at=datetime.now(timezone.utc),
@@ -3597,20 +3593,42 @@ async def answer_chat_user_question(
         thinking_mode,
         thinking_effort,
         prompt_cache_key=build_agent_prompt_cache_key(model.provider, model, current_user.id),
+        anthropic_user_id=build_anthropic_metadata_user_id(
+            model.provider, model, current_user.id, getattr(run, "session_id", None) or getattr(question, "session_id", None)
+        ),
     )
     compaction_model = build_compaction_model(model.provider, model)
     current_account = db.get(User, current_user.id, populate_existing=True)
     if not current_account or not current_account.is_active or current_account.password_change_required:
         raise HTTPException(status_code=403, detail="当前账号无法恢复 Agent 任务")
-    _require_agent_capacity(db, current_user.id, resume=True)
+    resume_policy = _require_agent_capacity(db, current_user.id, resume=True)
+    resume_priority = getattr(resume_policy, "priority", None)
+    if isinstance(resume_priority, int) and not isinstance(resume_priority, bool):
+        run.priority = resume_priority
+    run.model_id = model.id
+    now = datetime.now(timezone.utc)
     question.status = ChatUserQuestionStatus.ANSWERED
     question.answer_json = canonical_answer_content
     question.answer_client_request_id = payload.client_request_id
-    question.answered_at = datetime.now(timezone.utc)
+    question.answered_at = now
+    # Stamp the resuming worker's lease before commit (matching send_chat_message).
+    # Leaving owner_id="" / lease_expires_at=None on a PENDING run causes the
+    # browser's immediate SSE reconnect or the 5s recovery sweep to mark the
+    # freshly resumed run as lease_expired before _execute_agent_run claims it.
+    raw_worker_id = getattr(agent_run_manager, "worker_id", "")
+    raw_lease_seconds = getattr(agent_run_manager, "lease_seconds", None)
+    lease_seconds = (
+        raw_lease_seconds
+        if isinstance(raw_lease_seconds, (int, float)) and not isinstance(raw_lease_seconds, bool)
+        else max(5, int(settings.CHAT_AGENT_RUN_LEASE_SECONDS))
+    )
     run.status = AgentRunStatus.PENDING
-    run.owner_id = ""
-    run.lease_expires_at = None
-    run.heartbeat_at = datetime.now(timezone.utc)
+    run.owner_id = raw_worker_id if isinstance(raw_worker_id, str) else ""
+    run.worker_pid = os.getpid()
+    run.heartbeat_at = now
+    run.last_progress_at = now
+    run.last_phase = "resuming"
+    run.lease_expires_at = now + timedelta(seconds=lease_seconds)
     try:
         db.commit()
     except IntegrityError as exc:
@@ -3645,7 +3663,10 @@ async def answer_chat_user_question(
         "completed_context_events": completed_context_events,
         "timeline": timeline,
     }
-    agent_run_manager.create(run.id)
+    if hasattr(agent_run_manager, "prepare_resume"):
+        agent_run_manager.prepare_resume(run.id)
+    else:
+        agent_run_manager.create(run.id)
     task = asyncio.create_task(
         _execute_agent_run(
             run_id=run.id,
@@ -4063,6 +4084,7 @@ async def _execute_agent_run(
     latest_context_stats: dict | None = None
     terminal_compliance: dict | None = None
     model_turn_checkpoint: dict[str, object] | None = None
+    exited_waiting_for_input = False
 
     def finish_active_text_block() -> None:
         if turn_blocks and turn_blocks[-1].get("type") in {"thought", "content"}:
@@ -4610,8 +4632,10 @@ async def _execute_agent_run(
         if cancelled_before_start is None:
             logger.warning("agent_trace run=%s execution_not_owner", run_id)
             return
+        run_client_ip = ""
         run = stream_db.get(AgentRun, run_id)
         if run:
+            run_client_ip = str(run.origin_client_ip or "")
             run.status = AgentRunStatus.CANCELLING if cancelled_before_start else AgentRunStatus.RUNNING
             stream_db.commit()
         if cancelled_before_start:
@@ -4738,6 +4762,17 @@ async def _execute_agent_run(
                 user_id=user_id,
                 source=ModelCallSource.AGENT_CONTEXT_COMPACTION,
                 source_id=run_id,
+                provider_id=stream_model.provider_id,
+                provider_name=stream_model.provider.name if stream_model.provider else "",
+                provider_type=stream_model.provider.provider_type.value if stream_model.provider else "",
+                model_name=stream_model.model_name,
+                model_display_name=stream_model.display_name,
+                document_id=document_id,
+                document_title=document_title,
+                reasoning_effort="off",
+                is_stream=False,
+                client_ip=run_client_ip,
+                request_id=request_id,
             ),
         )
         preflight_stats = context_builder.snapshot()
@@ -4754,6 +4789,13 @@ async def _execute_agent_run(
             )
         context_builder.retry_sink = lambda evt: agent_run_manager.publish(run_id, evt["event"], evt["data"])
         prepared_context = await context_builder.prepare(compaction_model)
+        if not resume_state and tool_protocol == "v2":
+            inferred_groups = infer_loaded_tool_groups_from_history(
+                prepared_context.history,
+                existing=loaded_tool_groups,
+            )
+            if inferred_groups:
+                loaded_tool_groups = inferred_groups
         if preflight_stats.get("requires_compaction") and prepared_context.stats.get("state") == "compacted":
             await publish_context_compaction(_context_compaction_event_data(preflight_stats, prepared_context.stats, prepared_context.memory))
         fallback_data = claim_thinking_capability_fallback_data(model_id, compaction_model)
@@ -4940,6 +4982,17 @@ async def _execute_agent_run(
                     prompt_cache_key=build_agent_prompt_cache_key(stream_model.provider, stream_model, user_id),
                     tool_protocol=tool_protocol,
                     loaded_tool_groups=loaded_tool_groups,
+                    document_id=document_id,
+                    reasoning_effort=(
+                        "off" if thinking_status.requested == "disabled"
+                        else (thinking_effort if thinking_effort != "auto" else (stream_model.default_thinking_effort or "auto"))
+                    ),
+                    client_ip=run_client_ip,
+                    request_id=request_id,
+                    provider_id=stream_model.provider_id,
+                    provider_name=stream_model.provider.name if stream_model.provider else "",
+                    model_name=stream_model.model_name,
+                    model_display_name=stream_model.display_name,
                 )
             ):
                 event = evt["event"]
@@ -5105,7 +5158,8 @@ async def _execute_agent_run(
                         question_payload,
                         occurred_at=question_created_at,
                     )
-                    await agent_run_manager.mark_waiting(run_id)
+                    exited_waiting_for_input = True
+                    await agent_run_manager.mark_waiting(run_id, expected_task=asyncio.current_task())
                     schedule_user_question_timeout(question.id)
                     _pending_question_broker.invalidate(user_id)
                     completed = True
@@ -5212,6 +5266,17 @@ async def _execute_agent_run(
                         user_id=user_id,
                         source=ModelCallSource.AGENT_CONTEXT_COMPACTION,
                         source_id=run_id,
+                        provider_id=stream_model.provider_id,
+                        provider_name=stream_model.provider.name if stream_model.provider else "",
+                        provider_type=stream_model.provider.provider_type.value if stream_model.provider else "",
+                        model_name=stream_model.model_name,
+                        model_display_name=stream_model.display_name,
+                        document_id=document_id,
+                        document_title=document_title,
+                        reasoning_effort="off",
+                        is_stream=False,
+                        client_ip=run_client_ip,
+                        request_id=request_id,
                     ),
                 )
                 await agent_run_manager.publish(
@@ -5222,6 +5287,13 @@ async def _execute_agent_run(
                 retry_preflight_stats = retry_builder.snapshot()
                 retry_builder.retry_sink = lambda evt: agent_run_manager.publish(run_id, evt["event"], evt["data"])
                 prepared_context = await retry_builder.prepare(compaction_model)
+                if not resume_state and tool_protocol == "v2":
+                    inferred_groups = infer_loaded_tool_groups_from_history(
+                        prepared_context.history,
+                        existing=loaded_tool_groups,
+                    )
+                    if inferred_groups:
+                        loaded_tool_groups = inferred_groups
                 current_user_content = user_message_content(
                     stream_db, user_message, current_image_attachments,
                     provider_type=stream_model.provider.provider_type.value,
@@ -5289,7 +5361,8 @@ async def _execute_agent_run(
         await agent_run_manager.mark_terminal(run_id, terminal_data["run_status"])
         logger.warning("agent_trace run=%s failure_terminal_marked status=%s", run_id, terminal_data["run_status"])
     finally:
-        client_compliance_broker.cancel_run(run_id)
+        if not exited_waiting_for_input:
+            client_compliance_broker.cancel_run(run_id)
         stream_db.close()
         log_process_memory(
             logger,

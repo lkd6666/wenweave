@@ -14,6 +14,8 @@ const AdminUsersPage = lazy(() => import('./pages/admin/AdminUsersPage'))
 const AdminUserGroupsPage = lazy(() => import('./pages/admin/AdminUserGroupsPage'))
 const AdminWeChatAccountsPage = lazy(() => import('./pages/admin/AdminWeChatAccountsPage'))
 const AdminOperationLogsPage = lazy(() => import('./pages/admin/AdminOperationLogsPage'))
+const AdminModelCallsPage = lazy(() => import('./pages/admin/AdminModelCallsPage'))
+const AdminConcurrencyPage = lazy(() => import('./pages/admin/AdminConcurrencyPage'))
 const AdminBrandingPage = lazy(() => import('./pages/admin/AdminBrandingPage'))
 const AdminImageLibraryPage = lazy(() => import('./pages/admin/AdminImageLibraryPage'))
 const AdminArticleTypographyPage = lazy(() => import('./pages/admin/AdminArticleTypographyPage'))
@@ -62,6 +64,14 @@ export default function App() {
               element={
                 <ProtectedRoute adminOnly>
                   <AdminStoragePage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="admin/concurrency"
+              element={
+                <ProtectedRoute adminOnly>
+                  <AdminConcurrencyPage />
                 </ProtectedRoute>
               }
             />
@@ -118,6 +128,14 @@ export default function App() {
               element={
                 <ProtectedRoute adminOnly>
                   <AdminOperationLogsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="admin/model-calls"
+              element={
+                <ProtectedRoute adminOnly>
+                  <AdminModelCallsPage />
                 </ProtectedRoute>
               }
             />

@@ -27,7 +27,7 @@ from time import perf_counter
 from typing import Annotated, Any, AsyncIterator, Callable, Dict, Literal, Sequence, cast
 from urllib.parse import unquote, urlsplit
 
-from langchain_anthropic import convert_to_anthropic_tool
+from langchain_anthropic import ChatAnthropic as _BaseChatAnthropic, convert_to_anthropic_tool
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.messages.utils import message_chunk_to_message
@@ -66,7 +66,12 @@ from app.services.openai_compatible_chat_model import (
     CACHE_BOUNDARY_TEXT, CACHE_BOUNDARIES_MARKER, OpenAICompatibleChatModel, RUNTIME_CONTEXT_MARKER,
     runtime_cache_boundaries_enabled, runtime_cache_boundary_count, runtime_context_wire_role, tool_result_group_count,
 )
+from app.services.ai_client.gemini_native import (
+    normalize_gemini_base_url,
+    normalize_gemini_generation_config,
+)
 from app.services.gemini_native_chat_model import GeminiNativeChatModel
+from app.services.model_presets import resolve_auth_style
 from app.services.selected_elements import INLINE_DATA_URI_PATTERN, redact_inline_data
 from app.services.token_budget import bounded_json, estimate_tokens, truncate_to_tokens
 from app.services.tool_call_recovery import prepare_tool_arguments
@@ -364,6 +369,16 @@ def article_typography_prompt(settings: Dict[str, Any] | None) -> str:
 - 这是默认基线。用户在本轮消息中明确指定正文的字号、行高、段距、左右间距、字距、首行缩进或颜色时，只对本轮明确指定的项目临时覆盖；未明确指定的项目仍遵循这里的默认值。标题、导语、分节标题、卡片标签等非正文元素不受这些默认值限制。"""
 
 
+_NON_VISIBLE_TEXT_BLOCK_TYPES = frozenset({
+    "thinking",
+    "reasoning",
+    "redacted_thinking",
+    "thinking_delta",
+    "reasoning_content",
+    "signature_delta",
+})
+
+
 def _message_content(content: Any) -> str:
     if isinstance(content, str):
         return content
@@ -373,9 +388,177 @@ def _message_content(content: Any) -> str:
             if isinstance(part, str):
                 text_parts.append(part)
             elif isinstance(part, dict) and isinstance(part.get("text"), str):
+                block_type = str(part.get("type") or "").strip().lower()
+                if block_type in _NON_VISIBLE_TEXT_BLOCK_TYPES:
+                    continue
                 text_parts.append(part["text"])
         return "".join(text_parts)
     return ""
+
+
+def _extract_anthropic_thinking_blocks(content: Any) -> list[dict[str, Any]]:
+    """Extract verifiable Anthropic thinking / redacted_thinking blocks for replay."""
+    if not isinstance(content, list):
+        return []
+    blocks: list[dict[str, Any]] = []
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        block_type = str(part.get("type") or "").strip().lower()
+        if block_type == "thinking":
+            signature = part.get("signature")
+            if isinstance(signature, str) and signature.strip():
+                thinking_text = part.get("thinking")
+                blocks.append(
+                    {
+                        "type": "thinking",
+                        "thinking": thinking_text if isinstance(thinking_text, str) else "",
+                        "signature": signature,
+                    }
+                )
+        elif block_type == "redacted_thinking":
+            data = part.get("data")
+            if isinstance(data, str) and data.strip():
+                blocks.append({"type": "redacted_thinking", "data": data})
+    return blocks
+
+
+def _normalise_gemini_thought_signatures(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(key): value
+        for key, value in raw.items()
+        if key is not None and str(key) and isinstance(value, str) and value
+    }
+
+
+def _extract_chunk_tool_call_chunks(chunk: Any) -> list[dict[str, Any]]:
+    """Return streamed tool_call_chunks, falling back to Anthropic input_json_delta blocks."""
+    raw = getattr(chunk, "tool_call_chunks", None) or []
+    if raw:
+        return [item for item in raw if isinstance(item, dict)]
+    content = getattr(chunk, "content", None)
+    if not isinstance(content, list):
+        return []
+    recovered: list[dict[str, Any]] = []
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        if str(part.get("type") or "").strip().lower() != "input_json_delta":
+            continue
+        partial_json = part.get("partial_json")
+        if not isinstance(partial_json, str) or not partial_json:
+            continue
+        recovered.append(
+            {
+                "name": None,
+                "args": partial_json,
+                "id": None,
+                "index": part.get("index"),
+                "type": "tool_call_chunk",
+            }
+        )
+    return recovered
+
+
+def _extract_stop_reason(*messages: Any) -> str:
+    for msg in messages:
+        metadata = getattr(msg, "response_metadata", None)
+        if not isinstance(metadata, dict):
+            continue
+        for key in ("stop_reason", "finish_reason"):
+            value = metadata.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip().lower()
+    return ""
+
+
+def _empty_response_error_for_stop_reason(stop_reason: str) -> str | None:
+    if stop_reason == "max_tokens":
+        return (
+            "模型思考或输出已耗尽当前最大输出上限（max_tokens），未能生成正文或工具调用；"
+            "请在「AI 模型管理」中调大该模型的最大输出上限（建议 16384～65536），或适当降低思考强度后重试。"
+        )
+    if stop_reason in {"refusal", "safety", "recitation", "blocklist", "prohibited_content", "spii"}:
+        return f"上游模型因安全或内容策略中止了本次生成（stop_reason={stop_reason}），请调整提示词或更换模型后重试。"
+    if stop_reason == "pause_turn":
+        return "上游模型暂停了当前长回合生成（stop_reason=pause_turn），未输出最终内容，请重新发送或更换模型后重试。"
+    return None
+
+
+SOURCE_TOOL_NAME_TO_GROUP: dict[str, str] = {
+    **{
+        name: "images"
+        for name in (
+            "search_article_images",
+            "view_article_images",
+            "view_chat_images_page",
+            "import_chat_image",
+            "import_chat_images",
+            "import_searched_image",
+            "apply_searched_cover",
+            "generate_article_images",
+            "apply_generated_cover",
+            "edit_article_image",
+            "apply_edited_image",
+            "edit_article_cover",
+            "apply_edited_cover",
+            "transform_document_image",
+            "inspect_current_images",
+        )
+    },
+    **{
+        name: "history"
+        for name in (
+            "search_session_history",
+            "read_session_detail",
+            "read_tool_output",
+            "search_history_versions",
+            "compare_history_version",
+            "inspect_history_images",
+        )
+    },
+    **{
+        name: "themes"
+        for name in (
+            "list_gzh_themes",
+            "read_gzh_theme_generator",
+            "create_gzh_theme_draft",
+            "publish_gzh_theme",
+        )
+    },
+}
+
+
+def infer_loaded_tool_groups_from_history(
+    messages: Sequence[BaseMessage],
+    *,
+    existing: Sequence[str] = (),
+) -> list[str]:
+    """Recover lazily enabled v2 tool groups from replayed history so tool schemas stay cache-stable."""
+    found: set[str] = {group for group in existing if group in SOURCE_TOOL_GROUPS}
+    for message in messages:
+        if isinstance(message, AIMessage):
+            for call in getattr(message, "tool_calls", None) or []:
+                if not isinstance(call, dict):
+                    continue
+                name = str(call.get("name") or "")
+                if name == "enable_tool_groups":
+                    args = call.get("args")
+                    if isinstance(args, dict):
+                        groups = args.get("groups")
+                        if isinstance(groups, (list, tuple, set)):
+                            for group in groups:
+                                if isinstance(group, str) and group in SOURCE_TOOL_GROUPS:
+                                    found.add(group)
+                elif name in SOURCE_TOOL_NAME_TO_GROUP:
+                    found.add(SOURCE_TOOL_NAME_TO_GROUP[name])
+        elif isinstance(message, ToolMessage):
+            name = str(message.name or "")
+            if name in SOURCE_TOOL_NAME_TO_GROUP:
+                found.add(SOURCE_TOOL_NAME_TO_GROUP[name])
+    return list(canonical_tool_groups(found))
 
 
 MAX_USER_QUESTION_OPTIONS = 8
@@ -606,6 +789,9 @@ def serialise_resume_messages(messages: Sequence[BaseMessage]) -> list[dict[str,
                 continue
             values.append({"type": "human", "content": message.content})
         elif isinstance(message, AIMessage):
+            gemini_signatures = _normalise_gemini_thought_signatures(
+                message.additional_kwargs.get("gemini_thought_signatures")
+            )
             values.append(
                 {
                     "type": "ai",
@@ -613,6 +799,7 @@ def serialise_resume_messages(messages: Sequence[BaseMessage]) -> list[dict[str,
                     "tool_calls": list(getattr(message, "tool_calls", None) or []),
                     **({"reasoning_content": message.additional_kwargs["reasoning_content"]}
                        if isinstance(message.additional_kwargs.get("reasoning_content"), str) else {}),
+                    **({"gemini_thought_signatures": gemini_signatures} if gemini_signatures else {}),
                 }
             )
         elif isinstance(message, ToolMessage):
@@ -649,8 +836,13 @@ def restore_resume_messages(values: Any) -> list[BaseMessage]:
         elif kind == "ai":
             calls = item.get("tool_calls") if isinstance(item.get("tool_calls"), list) else []
             reasoning = item.get("reasoning_content")
-            messages.append(AIMessage(content=content, tool_calls=calls,
-                additional_kwargs={"reasoning_content": reasoning} if isinstance(reasoning, str) else {}))
+            gemini_signatures = _normalise_gemini_thought_signatures(item.get("gemini_thought_signatures"))
+            additional_kwargs: dict[str, Any] = {}
+            if isinstance(reasoning, str):
+                additional_kwargs["reasoning_content"] = reasoning
+            if gemini_signatures:
+                additional_kwargs["gemini_thought_signatures"] = gemini_signatures
+            messages.append(AIMessage(content=content, tool_calls=calls, additional_kwargs=additional_kwargs))
         elif kind == "tool":
             messages.append(
                 ToolMessage(
@@ -687,6 +879,14 @@ def serialise_context_events(messages: Sequence[BaseMessage]) -> list[dict[str, 
             }
             if isinstance(message.additional_kwargs.get("reasoning_content"), str):
                 assistant_event["payload"]["reasoning_content"] = message.additional_kwargs["reasoning_content"]
+            thinking_blocks = _extract_anthropic_thinking_blocks(message.content)
+            if thinking_blocks:
+                assistant_event["payload"]["anthropic_thinking_blocks"] = thinking_blocks
+            gemini_signatures = _normalise_gemini_thought_signatures(
+                message.additional_kwargs.get("gemini_thought_signatures")
+            )
+            if gemini_signatures:
+                assistant_event["payload"]["gemini_thought_signatures"] = gemini_signatures
             if not calls:
                 events.append(assistant_event)
                 index += 1
@@ -2082,7 +2282,7 @@ def _anthropic_tools_with_cache_breakpoint(
 
 
 def _agent_tool_definitions(chat_model: BaseChatModel, tools: Sequence[Any], provider_type: str) -> list[dict]:
-    if isinstance(chat_model, ChatAnthropic) or provider_type == ProviderType.ANTHROPIC.value:
+    if isinstance(chat_model, _BaseChatAnthropic) or provider_type == ProviderType.ANTHROPIC.value:
         return _anthropic_tools_with_cache_breakpoint(tools)
     return [convert_to_openai_tool(item) for item in tools]
 
@@ -2311,7 +2511,7 @@ class _AnthropicCacheTtlFallbackModel:
 
 def _bind_tools_with_prompt_cache(chat_model: BaseChatModel, tools: Sequence[Any], *,
                                   prompt_cache_key: str | None = None) -> Any:
-    if isinstance(chat_model, ChatAnthropic):
+    if isinstance(chat_model, _BaseChatAnthropic):
         return _AnthropicCacheTtlFallbackModel(
             chat_model.bind_tools(_anthropic_tools_with_cache_breakpoint(tools)),
             chat_model.bind_tools(
@@ -2321,33 +2521,64 @@ def _bind_tools_with_prompt_cache(chat_model: BaseChatModel, tools: Sequence[Any
     return chat_model.bind_tools(tools, **({"prompt_cache_key": prompt_cache_key} if prompt_cache_key else {}))
 
 
+def _apply_anthropic_cache_control(message: BaseMessage) -> BaseMessage | None:
+    if isinstance(message.content, str):
+        if not message.content:
+            return None
+        blocks: list[Any] = [{"type": "text", "text": message.content, "cache_control": _anthropic_cache_control()}]
+        return message.model_copy(update={"content": blocks})
+    if isinstance(message.content, list):
+        blocks = [dict(item) if isinstance(item, dict) else item for item in message.content]
+        target = next(
+            (
+                i
+                for i in range(len(blocks) - 1, -1, -1)
+                if isinstance(blocks[i], dict)
+                and blocks[i].get("type") == "text"
+                and isinstance(blocks[i].get("text"), str)
+                and bool(blocks[i].get("text"))
+            ),
+            None,
+        )
+        if target is None:
+            return None
+        blocks[target]["cache_control"] = _anthropic_cache_control()
+        return message.model_copy(update={"content": blocks})
+    return None
+
+
 def _anthropic_history_cache_projection(messages: Sequence[BaseMessage]) -> list[BaseMessage]:
     """Advance the history cache boundary without caching changing state.
 
-    Together with tools and the fixed system this uses three of four slots.
-    LangChain hoists ToolMessage content hints to the tool_result block.
+    Inside a tool turn (ending in a ``ToolMessage`` / ``AIMessage``), this uses
+    one history slot (3 total with tools + system). At the start of a new user
+    turn (ending in a ``HumanMessage`` with prior history), it also anchors the
+    previous history tail (4 total, Anthropic's maximum) so strict gateways and
+    AWS Bedrock reuse the prior turn's cached prefix before caching the new turn.
     This projection never changes graph history or persisted tool results.
     """
     projected = list(messages)
+    primary_index: int | None = None
     for index in range(len(projected) - 1, 0, -1):
         message = projected[index]
         if _is_runtime_context(message):
             continue
-        if isinstance(message.content, str):
-            if not message.content:
-                continue
-            blocks = [{"type": "text", "text": message.content, "cache_control": _anthropic_cache_control()}]
-        elif isinstance(message.content, list):
-            blocks = [dict(item) if isinstance(item, dict) else item for item in message.content]
-            target = next((i for i in range(len(blocks) - 1, -1, -1)
-                           if isinstance(blocks[i], dict) and blocks[i].get("type") == "text"), None)
-            if target is None:
-                continue
-            blocks[target]["cache_control"] = _anthropic_cache_control()
-        else:
+        marked = _apply_anthropic_cache_control(message)
+        if marked is None:
             continue
-        projected[index] = message.model_copy(update={"content": blocks})
+        projected[index] = marked
+        primary_index = index
         break
+    if primary_index is not None and isinstance(messages[primary_index], HumanMessage):
+        for index in range(primary_index - 1, 0, -1):
+            message = projected[index]
+            if _is_runtime_context(message):
+                continue
+            marked = _apply_anthropic_cache_control(message)
+            if marked is None:
+                continue
+            projected[index] = marked
+            break
     return projected
 
 
@@ -2378,7 +2609,7 @@ def build_system_message(
     """
     static_prompt = build_static_system_prompt(tool_protocol)
     if static_only:
-        if isinstance(chat_model, ChatAnthropic):
+        if isinstance(chat_model, _BaseChatAnthropic):
             return SystemMessage(content=[{"type": "text", "text": static_prompt + _RUNTIME_CONTEXT_RULE,
                                            "cache_control": _anthropic_cache_control()}])
         return SystemMessage(content=static_prompt + _RUNTIME_CONTEXT_RULE)
@@ -2395,7 +2626,7 @@ def build_system_message(
         image_generation_context,
         article_typography_settings,
     )
-    if isinstance(chat_model, ChatAnthropic):
+    if isinstance(chat_model, _BaseChatAnthropic):
         return SystemMessage(
             response_metadata={"context_state_tokens": estimate_tokens(volatile_prompt)},
             content=[
@@ -2430,6 +2661,30 @@ def build_agent_prompt_cache_key(
     # Partition per-user traffic without revealing the user ID to the provider.
     shard = int(actor_user_id) % PROMPT_CACHE_KEY_SHARDS
     return f"yb-agent-{PROMPT_CACHE_KEY_VERSION}-p{provider_id}-m{model_id}-s{shard}"
+
+
+def build_anthropic_metadata_user_id(
+    provider: AIProvider,
+    model: AIModel,
+    actor_user_id: int | None,
+    session_id: int | None = None,
+) -> str | None:
+    """Build an opaque sticky-routing ``metadata.user_id`` for Anthropic gateways."""
+    if (
+        not getattr(model, "prompt_cache_enabled", False)
+        or actor_user_id is None
+        or provider.provider_type != ProviderType.ANTHROPIC
+    ):
+        return None
+    provider_id = int(getattr(provider, "id", 0) or 0)
+    model_id = int(getattr(model, "id", 0) or 0)
+    if provider_id <= 0 or model_id <= 0:
+        return None
+    raw_session = int(session_id or 0)
+    digest = hashlib.sha256(
+        f"{PROMPT_CACHE_KEY_VERSION}:{provider_id}:{model_id}:{int(actor_user_id)}:{raw_session}".encode("utf-8")
+    ).hexdigest()[:16]
+    return f"yb-anth-{PROMPT_CACHE_KEY_VERSION}-p{provider_id}-m{model_id}-{digest}"
 
 
 def _openai_request_kwargs(
@@ -2610,7 +2865,7 @@ async def _iterate_model_stream_with_idle_limits(
                     raise
                 logger.warning("agent_trace complete_write_terminal_grace_exceeded")
                 return
-            tool_call_chunks = getattr(chunk, "tool_call_chunks", []) or []
+            tool_call_chunks = _extract_chunk_tool_call_chunks(chunk)
             tool_advanced = tool_progress.observe(chunk, tool_call_chunks)
             if tool_advanced or tool_progress.has_started:
                 tool_arguments_started = True
@@ -2788,7 +3043,22 @@ def _model_chunk_has_text_progress(chunk: Any) -> bool:
     """Return whether a provider chunk advances visible text or reasoning."""
     if not isinstance(chunk, AIMessageChunk):
         return False
-    return bool(_reasoning_content(chunk) or _message_content(chunk.content))
+    if _reasoning_content(chunk) or _message_content(chunk.content):
+        return True
+    if isinstance(chunk.content, list):
+        for part in chunk.content:
+            if not isinstance(part, dict):
+                continue
+            block_type = str(part.get("type") or "").strip().lower()
+            if block_type in {"signature_delta", "thinking"}:
+                signature = part.get("signature")
+                if isinstance(signature, str) and signature:
+                    return True
+            elif block_type == "redacted_thinking":
+                data = part.get("data")
+                if isinstance(data, str) and data:
+                    return True
+    return False
 
 
 def _merge_ai_message_chunks(chunks: Sequence[AIMessageChunk]) -> AIMessageChunk | None:
@@ -3181,6 +3451,8 @@ async def _stream_model_turn_with_retry(
             writer(retry_event(operation_id=operation_id, scope="model", phase="attempting",
                 attempt=attempt, policy=policy, reason=reason, turn=turn))
         tracker = model_call_tracker_factory() if model_call_tracker_factory else None
+        if tracker is not None and hasattr(tracker, "set_attempt"):
+            tracker.set_attempt(attempt, turn=turn)
         last_chunk: Any = None
         usage_chunk: AIMessageChunk | None = None
         attempt_started_at = perf_counter()
@@ -3208,7 +3480,7 @@ async def _stream_model_turn_with_retry(
                         # The retry layer only needs the first useful frame for
                         # diagnostics and to reject an empty metadata-only stream.
                         if not saw_visible_progress:
-                            tool_call_chunks = getattr(chunk, "tool_call_chunks", []) or []
+                            tool_call_chunks = _extract_chunk_tool_call_chunks(chunk)
                             tool_calls = getattr(chunk, "tool_calls", []) or []
                             has_tool_progress = any(
                                 isinstance(item, dict)
@@ -3231,6 +3503,8 @@ async def _stream_model_turn_with_retry(
                         # adapters compatible with the streaming contract.
                         saw_visible_progress = True
                     if saw_visible_progress and first_progress_seconds is None:
+                        if tracker is not None and hasattr(tracker, "mark_first_token"):
+                            tracker.mark_first_token()
                         elapsed = round(perf_counter() - attempt_started_at, 3)
                         first_progress_seconds = elapsed
                         last_progress_seconds = elapsed
@@ -3258,6 +3532,9 @@ async def _stream_model_turn_with_retry(
                     last_progress_seconds,
                 )
             if last_chunk is None or (saw_ai_chunk and not saw_visible_progress):
+                stop_error = _empty_response_error_for_stop_reason(_extract_stop_reason(last_chunk))
+                if stop_error:
+                    raise RuntimeError(stop_error)
                 raise ModelStreamEmptyError()
             if tracker:
                 # Some SDKs append an empty terminal chunk after the usage
@@ -3721,11 +3998,12 @@ def _gemini_thinking_config(
     if thinking_mode == "auto":
         return {}, ThinkingStatus("auto", False, "使用 Gemini 模型默认思考设置")
     configured = _configured_thinking_params(model, thinking_mode, thinking_effort)
-    if configured or (model.thinking_config or {}).get(thinking_mode) == {}:
+    normalized = normalize_gemini_generation_config(configured, model_name=model.model_name)
+    if normalized or (model.thinking_config or {}).get(thinking_mode) == {}:
         detail = "已使用 Gemini 原生思考参数"
         if thinking_mode == "enabled" and thinking_effort != "auto":
             detail += f"（强度：{thinking_effort}）"
-        return configured, ThinkingStatus(thinking_mode, True, detail)
+        return normalized, ThinkingStatus(thinking_mode, True, detail)
     return {}, ThinkingStatus(thinking_mode, False, "该 Gemini 模型未配置原生思考参数，已使用模型默认设置")
 
 
@@ -3769,6 +4047,7 @@ def build_chat_model(
     max_completion_tokens: int | None = None,
     streaming: bool = True,
     prompt_cache_key: str | None = None,
+    anthropic_user_id: str | None = None,
 ) -> tuple[BaseChatModel, ThinkingStatus]:
     """构建 LangChain chat model，并把统一的思考开关翻译成厂商请求参数。"""
     if thinking_mode == "disabled" and getattr(model, "supports_disabled_thinking", True) is False:
@@ -3783,7 +4062,7 @@ def build_chat_model(
         return GeminiNativeChatModel(
             model=model.model_name,
             api_key=api_key,
-            base_url=provider.base_url.rstrip("/"),
+            base_url=normalize_gemini_base_url(provider.base_url),
             streaming=streaming,
             max_output_tokens=completion_tokens,
             timeout=timeout,
@@ -3794,6 +4073,7 @@ def build_chat_model(
             "model_name": model.model_name,
             "api_key": api_key,
             "base_url": provider.base_url.rstrip("/"),
+            "auth_style": resolve_auth_style(provider.base_url, provider.provider_type.value),
             "streaming": streaming,
             "max_tokens_to_sample": completion_tokens,
             # Application-level retry owns visible timing and backoff. Keeping
@@ -3801,6 +4081,8 @@ def build_chat_model(
             "max_retries": retries,
             "timeout": timeout,
         }
+        if anthropic_user_id and str(anthropic_user_id).strip():
+            kwargs["request_user_id"] = str(anthropic_user_id).strip()[:128]
         if thinking_mode == "enabled":
             configured = _configured_thinking_params(model, thinking_mode, thinking_effort)
             anthropic_kwargs = _anthropic_thinking_kwargs(configured)
@@ -3821,6 +4103,20 @@ def build_chat_model(
             status = ThinkingStatus("disabled", True, "已关闭 Anthropic extended thinking")
         else:
             status = ThinkingStatus("auto", False, "使用 Anthropic 模型默认推理设置")
+        thinking_payload = kwargs.get("thinking")
+        if isinstance(thinking_payload, dict) and thinking_payload.get("type") == "enabled":
+            raw_budget = thinking_payload.get("budget_tokens")
+            if isinstance(raw_budget, int) and not isinstance(raw_budget, bool):
+                budget = max(1024, raw_budget)
+                if budget >= completion_tokens:
+                    if completion_tokens > 2048:
+                        budget = completion_tokens - 1024
+                    elif completion_tokens > 1024:
+                        budget = 1024
+                        kwargs["max_tokens_to_sample"] = budget + 1024
+                    else:
+                        kwargs["max_tokens_to_sample"] = budget + 1024
+                kwargs["thinking"] = {**thinking_payload, "budget_tokens": budget}
         return ChatAnthropic(**kwargs), status
 
     is_responses_api = provider.provider_type == ProviderType.OPENAI_RESPONSES
@@ -4458,6 +4754,15 @@ def _build_editor_graph(
     source_workspace: SourceWorkspace | None = None,
     loaded_tool_groups: list[str] | None = None,
     prompt_cache_key: str | None = None,
+    document_id: int | None = None,
+    document_title: str = "",
+    reasoning_effort: str = "",
+    client_ip: str = "",
+    request_id: str = "",
+    provider_id: int | None = None,
+    provider_name: str = "",
+    model_name: str = "",
+    model_display_name: str = "",
 ):
     """建立单次编辑图。工具闭包隔离了不同 SSE 请求的 HTML 状态。"""
 
@@ -7670,7 +7975,7 @@ def _build_editor_graph(
         tool_schema_tokens,
         run_budget_tokens,
         get_settings().CHAT_AGENT_ANTHROPIC_CACHE_TTL
-        if isinstance(chat_model, ChatAnthropic)
+        if isinstance(chat_model, _BaseChatAnthropic)
         else "-",
     )
     model_turn = 0
@@ -7775,6 +8080,18 @@ def _build_editor_graph(
                         user_id=actor_user_id,
                         source=ModelCallSource.AGENT_RUNTIME_COMPACTION,
                         source_id=trace_id or "",
+                        provider_id=provider_id,
+                        provider_name=provider_name,
+                        provider_type=provider_type,
+                        model_name=model_name,
+                        model_display_name=model_display_name,
+                        document_id=document_id,
+                        document_title=document_title,
+                        reasoning_effort="off",
+                        is_stream=False,
+                        client_ip=client_ip,
+                        turn=turn,
+                        request_id=request_id,
                     )
                     if model_id is not None
                     else None
@@ -7988,6 +8305,18 @@ def _build_editor_graph(
                     user_id=actor_user_id,
                     source=ModelCallSource.AGENT,
                     source_id=trace_id or "",
+                    provider_id=provider_id,
+                    provider_name=provider_name,
+                    provider_type=provider_type,
+                    model_name=model_name,
+                    model_display_name=model_display_name,
+                    document_id=document_id,
+                    document_title=document_title,
+                    reasoning_effort=reasoning_effort,
+                    is_stream=True,
+                    client_ip=client_ip,
+                    turn=turn,
+                    request_id=request_id,
                 )
                 if model_id is not None
                 else None
@@ -7997,7 +8326,8 @@ def _build_editor_graph(
             async for chunk in stream_turn:
                 if not isinstance(chunk, AIMessageChunk):
                     continue
-                if first_progress_seconds is None and (chunk.content or chunk.tool_call_chunks or _reasoning_content(chunk)):
+                tool_call_chunks = _extract_chunk_tool_call_chunks(chunk)
+                if first_progress_seconds is None and (chunk.content or tool_call_chunks or _reasoning_content(chunk)):
                     first_progress_seconds = perf_counter() - model_request_started
                 response_chunks.add(chunk)
                 chunk_count += 1
@@ -8011,7 +8341,6 @@ def _build_editor_graph(
                     text_chars += len(text)
                     streamed_text_parts.append(text)
                     delta_batcher.push("text_delta", text)
-                tool_call_chunks = getattr(chunk, "tool_call_chunks", []) or []
                 newly_announced_tool = False
                 for raw_call in tool_call_chunks:
                     if not isinstance(raw_call, dict) or not raw_call.get("name"):
@@ -8099,10 +8428,23 @@ def _build_editor_graph(
             recovered_write_call = False
         elif recovered_write_call and response_chunk is not None:
             # Even a gateway missing its usage/terminal frame may have supplied
-            # actual DeepSeek reasoning. It is required on the next tool turn.
+            # provider thinking/signature metadata required on the next tool turn.
             reasoning = response_chunk.additional_kwargs.get("reasoning_content")
             if isinstance(reasoning, str):
                 response.additional_kwargs["reasoning_content"] = reasoning
+            gemini_signatures = _normalise_gemini_thought_signatures(
+                response_chunk.additional_kwargs.get("gemini_thought_signatures")
+            )
+            if gemini_signatures:
+                response.additional_kwargs["gemini_thought_signatures"] = gemini_signatures
+            thinking_blocks = _extract_anthropic_thinking_blocks(response_chunk.content)
+            if thinking_blocks:
+                visible = _message_content(response.content)
+                blocks: list[Any] = list(thinking_blocks)
+                if visible:
+                    blocks.append({"type": "text", "text": visible})
+                response.content = blocks
+                response.response_metadata = {**(response.response_metadata or {}), "model_provider": "anthropic"}
         # A provider may close immediately after its final argument fragment,
         # before the progress throttle window expires. Publish that trailing
         # count so the timeline never remains at an earlier fragment.
@@ -8198,6 +8540,10 @@ def _build_editor_graph(
             len(getattr(response, "tool_calls", []) or []),
             len(_message_content(response.content)),
         )
+        if not (getattr(response, "tool_calls", None) or []) and not _message_content(response.content).strip():
+            stop_error = _empty_response_error_for_stop_reason(_extract_stop_reason(response, response_chunk))
+            if stop_error:
+                raise RuntimeError(stop_error)
         # Finalization sorts the provider's buffer indexes, which may start at
         # one or contain gaps. Keep those indexes when pairing timeline IDs.
         streamed_indexes = sorted(streamed_tool_buffers)
@@ -8772,6 +9118,14 @@ async def run_agent_loop(
     tool_protocol: str | None = None,
     loaded_tool_groups: list[str] | None = None,
     prompt_cache_key: str | None = None,
+    document_id: int | None = None,
+    reasoning_effort: str = "",
+    client_ip: str = "",
+    request_id: str = "",
+    provider_id: int | None = None,
+    provider_name: str = "",
+    model_name: str = "",
+    model_display_name: str = "",
 ) -> AsyncIterator[Dict[str, Any]]:
     """运行 LangGraph 并标准化为 API 层消费的 SSE 事件。"""
     session = session or HtmlEditSession(current_html)
@@ -8948,6 +9302,15 @@ async def run_agent_loop(
         source_workspace=source_files,
         loaded_tool_groups=enabled_groups,
         prompt_cache_key=prompt_cache_key,
+        document_id=document_id,
+        document_title=document_title,
+        reasoning_effort=reasoning_effort,
+        client_ip=client_ip,
+        request_id=request_id,
+        provider_id=provider_id,
+        provider_name=provider_name,
+        model_name=model_name,
+        model_display_name=model_display_name,
     )
     final_content = ""
     try:

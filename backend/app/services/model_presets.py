@@ -25,7 +25,7 @@ OPENAI_COMPATIBLE_DISCOVERY = {"adapter": "openai_compatible", "path": "/models"
 ANTHROPIC_DISCOVERY = {"adapter": "anthropic", "path": "/v1/models", "response_key": "data"}
 GEMINI_DISCOVERY = {
     "adapter": "gemini_native",
-    "url": "https://generativelanguage.googleapis.com/v1beta/models",
+    "path": "/models",
     "response_key": "models",
     "strip_prefix": "models/",
 }

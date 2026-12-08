@@ -95,6 +95,7 @@ class ImageGeneration(Base):
         index=True,
     )
     cancel_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    origin_client_ip: Mapped[str] = mapped_column(String(45), nullable=False, default="", server_default="")
     usage_json: Mapped[str] = mapped_column(LONG_TEXT, nullable=False, default="{}")
     error_message: Mapped[str] = mapped_column(String(2048), nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)

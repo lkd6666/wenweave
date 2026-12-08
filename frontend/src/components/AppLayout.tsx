@@ -17,6 +17,8 @@ import {
   SettingOutlined,
   PictureOutlined,
   FontSizeOutlined,
+  ThunderboltOutlined,
+  ApiOutlined,
 } from '@ant-design/icons'
 import { DesktopOutlined, MoonOutlined, SunOutlined } from '@ant-design/icons'
 import { Outlet, useLocation, useNavigate } from 'react-router'
@@ -33,7 +35,7 @@ const { Text } = Typography
 const adminMenuGroups = [
   {
     key: 'admin-system',
-    paths: ['/admin/models', '/admin/storage'],
+    paths: ['/admin/models', '/admin/storage', '/admin/concurrency'],
   },
   {
     key: 'admin-content',
@@ -41,7 +43,7 @@ const adminMenuGroups = [
   },
   {
     key: 'admin-users',
-    paths: ['/admin/users', '/admin/user-groups', '/admin/operation-logs'],
+    paths: ['/admin/users', '/admin/user-groups', '/admin/model-calls', '/admin/operation-logs'],
   },
 ] as const
 
@@ -92,6 +94,7 @@ export default function AppLayout() {
           children: [
             { key: '/admin/models', icon: <RobotOutlined />, label: 'AI 模型管理' },
             { key: '/admin/storage', icon: <CloudOutlined />, label: '存储设置' },
+            { key: '/admin/concurrency', icon: <ThunderboltOutlined />, label: '并发与监控' },
           ],
         },
         {
@@ -112,6 +115,7 @@ export default function AppLayout() {
           children: [
             { key: '/admin/users', icon: <TeamOutlined />, label: '用户管理' },
             { key: '/admin/user-groups', icon: <TeamOutlined />, label: '用户组' },
+            { key: '/admin/model-calls', icon: <ApiOutlined />, label: '请求日志' },
             { key: '/admin/operation-logs', icon: <HistoryOutlined />, label: '操作日志' },
           ],
         },

@@ -44,7 +44,29 @@ class Settings(BaseSettings):
 
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
     # Only these direct peers may supply a client address through X-Forwarded-For.
-    TRUSTED_PROXY_CIDRS: str = ""
+    # Client real IP resolution mode (mirrors SecurityRequest in xuankenew):
+    # - "proxy": behind SafeLine WAF / Nginx reverse proxy (default).
+    # - "cdn": direct CDN origin pull; accepts ONLY authoritative CDN headers.
+    CLIENT_IP_MODE: Literal["proxy", "cdn"] = "proxy"
+    # Direct reverse-proxy peers trusted in "proxy" mode (default: local Nginx loopback).
+    TRUSTED_PROXY_CIDRS: str = "127.0.0.1/32,::1/128"
+    # Comma-separated priority list of authoritative client IP headers.
+    # Defaults to Ali-CDN-Real-IP,CF-Connecting-IP (honored ONLY after source verification).
+    # Avoid putting X-Real-IP first unless your proxy preserves the real visitor IP instead of $remote_addr.
+    TRUSTED_CLIENT_IP_HEADERS: str = "Ali-CDN-Real-IP,CF-Connecting-IP"
+    # Additional upstream CDN hops to skip from right to left in X-Forwarded-For after skipping
+    # TRUSTED_PROXY_CIDRS (e.g. set to 1 for Aliyun DCDN -> SafeLine WAF -> Nginx -> Uvicorn).
+    TRUSTED_PROXY_HOPS: int = Field(default=0, ge=0, le=10)
+    # X-Forwarded-For fallback strategy in "proxy" mode when no authoritative header is present:
+    # - "right_untrusted": walk right-to-left skipping TRUSTED_PROXY_CIDRS + TRUSTED_PROXY_HOPS (spoof-resistant).
+    # - "leftmost": return the leftmost valid IP from a verified proxy (same as xuankenew SecurityRequest).
+    CLIENT_IP_XFF_FALLBACK: Literal["right_untrusted", "leftmost"] = "right_untrusted"
+    # Direct CDN origin CIDR ranges (used when CLIENT_IP_MODE=cdn).
+    TRUSTED_CDN_PROXIES: str = ""
+    # Optional static shared secret set in DCDN origin request header "X-CDN-Origin-Verify".
+    # Allows verifying Aliyun DCDN requests without maintaining dynamic origin CIDRs (and even
+    # when Uvicorn's --proxy-headers rewrites client.host to the DCDN node IP).
+    CDN_ORIGIN_VERIFY_TOKEN: str = ""
     DOCUMENT_SHARE_IMAGE_URL_EXPIRE_SECONDS: int = 3600
 
     # SearXNG is an optional, separately deployed image-search service. HTTP
@@ -163,6 +185,14 @@ class Settings(BaseSettings):
     @property
     def trusted_proxy_cidrs_list(self) -> List[str]:
         return [item.strip() for item in self.TRUSTED_PROXY_CIDRS.split(",") if item.strip()]
+
+    @property
+    def trusted_client_ip_headers_list(self) -> List[str]:
+        return [item.strip().lower() for item in self.TRUSTED_CLIENT_IP_HEADERS.split(",") if item.strip()]
+
+    @property
+    def trusted_cdn_proxies_list(self) -> List[str]:
+        return [item.strip() for item in self.TRUSTED_CDN_PROXIES.split(",") if item.strip()]
 
 
 @lru_cache

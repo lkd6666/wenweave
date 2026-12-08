@@ -1,15 +1,23 @@
-import { useCallback, useEffect, useState } from 'react'
-import { Button, Card, Empty, Grid, Progress, Segmented, Skeleton, Statistic, Table, Tooltip, Typography, message } from 'antd'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Button, Card, Empty, Grid, Progress, Segmented, Skeleton, Space, Table, Tooltip, Typography, message } from 'antd'
 import type { TableColumnsType } from 'antd'
 import {
+  ArrowDownOutlined,
+  ArrowRightOutlined,
+  ArrowUpOutlined,
+  CloudUploadOutlined,
+  DatabaseOutlined,
   FileTextOutlined,
-  PieChartOutlined,
   ReloadOutlined,
   TeamOutlined,
+  ThunderboltOutlined,
   WarningOutlined,
 } from '@ant-design/icons'
+import { useNavigate } from 'react-router'
 import { ApiError } from '../api/client'
 import { workboardApi } from '../api/workboard'
+import { useAuthStore } from '../store/authStore'
+import { useAppTheme } from '../theme/appTheme'
 import type { WorkboardData, WorkboardModelRank, WorkboardPeriod, WorkboardUserRank } from '../types'
 
 const { Title, Text } = Typography
@@ -21,7 +29,7 @@ const PERIOD_OPTIONS: Array<{ value: WorkboardPeriod; label: string }> = [
   { value: 'month', label: '本月' },
 ]
 
-function number(value: number) {
+function formatCompact(value: number): string {
   const absolute = Math.abs(value)
   if (absolute < 1_000) return value.toLocaleString('zh-CN')
 
@@ -31,13 +39,40 @@ function number(value: number) {
   const digits = Math.abs(scaled) >= 100 ? 0 : Math.abs(scaled) >= 10 ? 1 : 2
   return `${scaled.toFixed(digits).replace(/\.0+$/, '').replace(/(\.\d*?)0+$/, '$1')}${suffix}`
 }
-const percent = (value: number | null) => (value === null ? '--' : `${value.toFixed(value % 1 === 0 ? 0 : 2)}%`)
 
-function TokenValue({ value }: { value: number }) {
-  return <span>{number(value)}</span>
+function formatPercent(value: number | null, digits = 1): string {
+  if (value === null) return '—'
+  if (value % 1 === 0) return `${value}%`
+  return `${value.toFixed(digits).replace(/\.?0+$/, '')}%`
+}
+
+function ExactNumber({ value, className }: { value: number; className?: string }) {
+  const compact = formatCompact(value)
+  const exact = value.toLocaleString('zh-CN')
+  if (compact === exact) {
+    return <span className={className}>{compact}</span>
+  }
+  return (
+    <Tooltip title={exact}>
+      <span className={className}>{compact}</span>
+    </Tooltip>
+  )
+}
+
+function HitRatePill({ value }: { value: number | null }) {
+  const tone =
+    value === null ? '' : value >= 50 ? ' is-high' : value >= 20 ? ' is-mid' : ''
+  return <span className={`wb-hit-pill${tone}`}>{formatPercent(value)}</span>
+}
+
+function rankBadgeClass(index: number): string {
+  return index < 3 ? 'wb-rank-badge is-top' : 'wb-rank-badge'
 }
 
 export default function WorkboardPage() {
+  const navigate = useNavigate()
+  const isAdmin = useAuthStore((s) => s.user?.role === 'admin')
+  const { resolvedTheme } = useAppTheme()
   const screens = Grid.useBreakpoint()
   const isCompact = !screens.md
   const [period, setPeriod] = useState<WorkboardPeriod>('30d')
@@ -64,171 +99,587 @@ export default function WorkboardPage() {
     setPeriod(next)
   }
 
+  const periodLabel = PERIOD_OPTIONS.find((item) => item.value === period)?.label ?? '近 30 天'
   const overview = data?.overview
   const activity = data?.tweet_activity
-  const maxModelCalls = Math.max(...(data?.model_ranking.map((item) => item.call_count) ?? [0]), 1)
+
+  const totalTokens = (overview?.input_tokens ?? 0) + (overview?.output_tokens ?? 0)
+  const inputShare = totalTokens > 0 ? ((overview?.input_tokens ?? 0) * 100) / totalTokens : 0
+  const outputShare = totalTokens > 0 ? ((overview?.output_tokens ?? 0) * 100) / totalTokens : 0
   const cacheHitRate = overview?.cache_hit_rate ?? 0
+  const unreportedRate =
+    overview && overview.model_call_count > 0
+      ? (overview.usage_unreported_calls * 100) / overview.model_call_count
+      : 0
+
+  const maxModelCalls = Math.max(...(data?.model_ranking.map((item) => item.call_count) ?? [0]), 1)
+  const maxUserCalls = Math.max(...(data?.user_ranking.map((item) => item.call_count) ?? [0]), 1)
+  const totalModelRankCalls = overview?.model_call_count || data?.model_ranking.reduce((acc, item) => acc + item.call_count, 0) || 0
+
   const totalVersions = (activity?.ai_versions ?? 0) + (activity?.manual_versions ?? 0)
-  const aiVersionShare = totalVersions === 0 ? 0 : (activity!.ai_versions / totalVersions) * 100
+  const aiVersionShare = totalVersions === 0 ? 0 : ((activity?.ai_versions ?? 0) / totalVersions) * 100
+  const manualVersionShare = totalVersions === 0 ? 0 : 100 - aiVersionShare
 
-  const modelColumns: TableColumnsType<WorkboardModelRank> = [
-    {
-      title: '模型',
-      dataIndex: 'display_name',
-      key: 'display_name',
-      render: (value: string, record: WorkboardModelRank, index: number) => (
-        <div className="workboard-model-cell">
-          <span className="workboard-rank-name">
-            <span className="workboard-rank-index">{index + 1}</span>
-            <span className="workboard-rank-label">{value}</span>
-          </span>
-          <span className="workboard-rank-bar" aria-hidden="true">
-            <span style={{ width: `${(record.call_count / maxModelCalls) * 100}%` }} />
-          </span>
-        </div>
-      ),
-    },
-    { title: '调用', dataIndex: 'call_count', key: 'call_count', align: 'right', render: (value) => number(value) },
-    { title: '输入', dataIndex: 'input_tokens', key: 'input_tokens', align: 'right', responsive: ['md'], render: (value) => <TokenValue value={value} /> },
-    { title: '输出', dataIndex: 'output_tokens', key: 'output_tokens', align: 'right', responsive: ['lg'], render: (value) => <TokenValue value={value} /> },
-    { title: '缓存读取', dataIndex: 'cache_read_tokens', key: 'cache_read_tokens', align: 'right', responsive: ['lg'], render: (value) => <TokenValue value={value} /> },
-    { title: '命中率', dataIndex: 'cache_hit_rate', key: 'cache_hit_rate', align: 'right', render: (value) => percent(value) },
-  ]
+  const ringTrailColor = resolvedTheme === 'dark' ? '#2c2c2c' : '#e9edf2'
+  const ringStrokeColor =
+    cacheHitRate >= 50
+      ? '#10b981'
+      : cacheHitRate >= 20
+        ? '#1677ff'
+        : resolvedTheme === 'dark'
+          ? '#686868'
+          : '#98a2b3'
 
-  const userColumns: TableColumnsType<WorkboardUserRank> = [
-    {
-      title: '用户',
-      dataIndex: 'display_name',
-      key: 'display_name',
-      render: (value: string, record: WorkboardUserRank, index: number) => (
-        <span className="workboard-rank-name">
-          <span className={`workboard-rank-index rank-${index + 1}`}>{index + 1}</span>
-          <span className="workboard-rank-label">{value}</span>
-          {record.username && record.username !== value && <Text className="workboard-user-handle" type="secondary">@{record.username}</Text>}
-        </span>
-      ),
-    },
-    { title: '调用', dataIndex: 'call_count', key: 'call_count', align: 'right', render: (value) => number(value) },
-    { title: '输入', dataIndex: 'input_tokens', key: 'input_tokens', align: 'right', responsive: ['md'], render: (value) => <TokenValue value={value} /> },
-    { title: '输出', dataIndex: 'output_tokens', key: 'output_tokens', align: 'right', responsive: ['lg'], render: (value) => <TokenValue value={value} /> },
-    { title: '命中率', dataIndex: 'cache_hit_rate', key: 'cache_hit_rate', align: 'right', render: (value) => percent(value) },
-  ]
+  const modelColumns: TableColumnsType<WorkboardModelRank> = useMemo(
+    () => [
+      {
+        title: '模型',
+        dataIndex: 'display_name',
+        key: 'display_name',
+        render: (value: string, record: WorkboardModelRank, index: number) => {
+          const share = totalModelRankCalls > 0 ? (record.call_count * 100) / totalModelRankCalls : 0
+          return (
+            <div className="wb-rank-cell">
+              <div className="wb-rank-head">
+                <span className={rankBadgeClass(index)}>{index + 1}</span>
+                <Tooltip title={value}>
+                  <span className="wb-rank-name">{value}</span>
+                </Tooltip>
+                {totalModelRankCalls > 0 && (
+                  <span className="wb-rank-share">{share >= 0.1 ? `${share.toFixed(1)}%` : '<0.1%'}</span>
+                )}
+              </div>
+              <span className="wb-mini-bar is-rank" aria-hidden="true">
+                <span style={{ width: `${Math.max(2, (record.call_count / maxModelCalls) * 100)}%` }} />
+              </span>
+            </div>
+          )
+        },
+      },
+      {
+        title: '调用',
+        dataIndex: 'call_count',
+        key: 'call_count',
+        align: 'right',
+        width: 84,
+        render: (value: number) => (
+          <strong className="model-calls-mono">
+            <ExactNumber value={value} />
+          </strong>
+        ),
+      },
+      {
+        title: '输入 Token',
+        dataIndex: 'input_tokens',
+        key: 'input_tokens',
+        align: 'right',
+        width: 108,
+        responsive: ['md'],
+        render: (value: number) => (
+          <span className="model-calls-token-in model-calls-mono" style={{ fontSize: 12 }}>
+            <ArrowDownOutlined style={{ marginRight: 3 }} />
+            <ExactNumber value={value} />
+          </span>
+        ),
+      },
+      {
+        title: '输出 Token',
+        dataIndex: 'output_tokens',
+        key: 'output_tokens',
+        align: 'right',
+        width: 102,
+        responsive: ['lg'],
+        render: (value: number) => (
+          <span className="model-calls-token-out model-calls-mono" style={{ fontSize: 12 }}>
+            <ArrowUpOutlined style={{ marginRight: 3 }} />
+            <ExactNumber value={value} />
+          </span>
+        ),
+      },
+      {
+        title: '缓存读取',
+        dataIndex: 'cache_read_tokens',
+        key: 'cache_read_tokens',
+        align: 'right',
+        width: 96,
+        responsive: ['xl'],
+        render: (value: number) => (
+          <span className="model-calls-mono" style={{ fontSize: 12, color: value > 0 ? '#0284c7' : 'var(--app-text-muted)' }}>
+            <ExactNumber value={value} />
+          </span>
+        ),
+      },
+      {
+        title: '命中率',
+        dataIndex: 'cache_hit_rate',
+        key: 'cache_hit_rate',
+        align: 'right',
+        width: 88,
+        render: (value: number | null) => <HitRatePill value={value} />,
+      },
+    ],
+    [maxModelCalls, totalModelRankCalls],
+  )
+
+  const userColumns: TableColumnsType<WorkboardUserRank> = useMemo(
+    () => [
+      {
+        title: '用户',
+        dataIndex: 'display_name',
+        key: 'display_name',
+        render: (value: string, record: WorkboardUserRank, index: number) => (
+          <div className="wb-rank-cell" style={{ minWidth: 120 }}>
+            <div className="wb-rank-head">
+              <span className={rankBadgeClass(index)}>{index + 1}</span>
+              <span className="wb-rank-name">{value}</span>
+              {record.username && record.username !== value && (
+                <Text type="secondary" style={{ fontSize: 11, flexShrink: 0 }}>@{record.username}</Text>
+              )}
+            </div>
+            <span className="wb-mini-bar is-user" aria-hidden="true">
+              <span style={{ width: `${Math.max(2, (record.call_count / maxUserCalls) * 100)}%` }} />
+            </span>
+          </div>
+        ),
+      },
+      {
+        title: '调用',
+        dataIndex: 'call_count',
+        key: 'call_count',
+        align: 'right',
+        width: 72,
+        render: (value: number) => (
+          <strong className="model-calls-mono">
+            <ExactNumber value={value} />
+          </strong>
+        ),
+      },
+      {
+        title: '输入',
+        dataIndex: 'input_tokens',
+        key: 'input_tokens',
+        align: 'right',
+        width: 82,
+        responsive: ['md'],
+        render: (value: number) => <ExactNumber value={value} className="model-calls-mono" />,
+      },
+      {
+        title: '命中率',
+        dataIndex: 'cache_hit_rate',
+        key: 'cache_hit_rate',
+        align: 'right',
+        width: 80,
+        render: (value: number | null) => <HitRatePill value={value} />,
+      },
+    ],
+    [maxUserCalls],
+  )
 
   return (
-    <main className="workboard-page">
-      <header className="workboard-page-header">
-        <div className="workboard-page-title">
-          <Title level={4}>工作看板</Title>
-          <Text type="secondary">{PERIOD_OPTIONS.find((item) => item.value === period)?.label}的工作数据</Text>
+    <main className="admin-page admin-modern-page wb-page">
+      <header className="admin-modern-header">
+        <div className="admin-modern-header-title">
+          <Title level={4} style={{ margin: 0 }}>工作看板</Title>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {periodLabel}的模型调用、缓存效率与推文创作概览{isAdmin ? '（全站视角）' : ''}
+          </Text>
         </div>
-        <div className="workboard-controls">
-          <Segmented<WorkboardPeriod>
-            value={period}
-            options={PERIOD_OPTIONS}
-            onChange={changePeriod}
-            size={isCompact ? 'small' : 'middle'}
-          />
-          <Tooltip title="刷新数据">
-            <Button aria-label="刷新工作看板" icon={<ReloadOutlined />} loading={loading} onClick={() => void load()} />
-          </Tooltip>
+        <div className="admin-modern-header-actions">
+          <div className="wb-period-control">
+            <Segmented<WorkboardPeriod>
+              value={period}
+              options={PERIOD_OPTIONS}
+              onChange={changePeriod}
+              size={isCompact ? 'small' : 'middle'}
+            />
+            <Tooltip title="刷新数据">
+              <Button
+                type="text"
+                size={isCompact ? 'small' : 'middle'}
+                aria-label="刷新工作看板"
+                icon={<ReloadOutlined />}
+                loading={loading}
+                onClick={() => void load()}
+              />
+            </Tooltip>
+          </div>
+          {isAdmin && !isCompact && (
+            <Button icon={<ThunderboltOutlined />} onClick={() => navigate('/admin/concurrency')}>
+              实时监控
+            </Button>
+          )}
         </div>
       </header>
 
       {loading && !data ? (
-        <Skeleton active paragraph={{ rows: 12 }} />
+        <Card className="admin-modern-card">
+          <Skeleton active paragraph={{ rows: 10 }} />
+        </Card>
       ) : !data || !overview || !activity ? (
-        <Empty description="暂无可展示的工作数据" />
+        <Card className="admin-modern-card">
+          <Empty description="暂无可展示的工作数据" style={{ paddingBlock: 36 }} />
+        </Card>
       ) : (
         <>
-          <section className="workboard-spotlight" aria-label="模型调用指标">
-            <div className="workboard-spotlight-summary">
-              <span className="workboard-spotlight-label">模型调用</span>
-              <strong>{number(overview.model_call_count)}</strong>
-              <Text>所选周期内的模型请求总量</Text>
-            </div>
-            <div className="workboard-spotlight-tokens">
-              <div>
-                <span>输入 Token</span>
-                <strong>{number(overview.input_tokens)}</strong>
+          <section className="wb-hero" aria-label="模型调用指标">
+            <div className="wb-hero-primary">
+              <div className="wb-hero-eyebrow">
+                <span>模型调用总量</span>
+                <span className="ui-pill">{periodLabel}</span>
               </div>
-              <div>
-                <span>输出 Token</span>
-                <strong>{number(overview.output_tokens)}</strong>
+              <Tooltip title={`${overview.model_call_count.toLocaleString('zh-CN')} 次对话模型调用`}>
+                <strong className="wb-hero-total">{formatCompact(overview.model_call_count)}</strong>
+              </Tooltip>
+              <div className="wb-hero-meta">
+                <span>
+                  累计 Token <strong style={{ color: 'var(--app-text)', fontWeight: 500 }}>{formatCompact(totalTokens)}</strong>
+                </span>
+                {overview.model_call_count > 0 && (
+                  <span>
+                    均次 <strong style={{ color: 'var(--app-text)', fontWeight: 500 }}>{formatCompact(Math.round(totalTokens / overview.model_call_count))}</strong>
+                  </span>
+                )}
               </div>
             </div>
-            <div className="workboard-spotlight-cache">
+
+            <div className="wb-hero-tokens">
+              <div className="wb-hero-token-col">
+                <span className="wb-hero-token-label is-in">
+                  <ArrowDownOutlined /> 输入 Token
+                </span>
+                <strong className="wb-hero-token-val">
+                  <ExactNumber value={overview.input_tokens} />
+                </strong>
+                <span className="wb-mini-bar is-in" aria-hidden="true">
+                  <span style={{ width: `${inputShare}%` }} />
+                </span>
+                <Text type="secondary" style={{ fontSize: 11.5 }}>
+                  占比 {totalTokens > 0 ? `${inputShare.toFixed(1)}%` : '—'}
+                </Text>
+              </div>
+              <div className="wb-hero-token-col">
+                <span className="wb-hero-token-label is-out">
+                  <ArrowUpOutlined /> 输出 Token
+                </span>
+                <strong className="wb-hero-token-val">
+                  <ExactNumber value={overview.output_tokens} />
+                </strong>
+                <span className="wb-mini-bar is-out" aria-hidden="true">
+                  <span style={{ width: `${outputShare}%` }} />
+                </span>
+                <Text type="secondary" style={{ fontSize: 11.5 }}>
+                  占比 {totalTokens > 0 ? `${outputShare.toFixed(1)}%` : '—'}
+                </Text>
+              </div>
+            </div>
+
+            <div className="wb-hero-cache">
               <Progress
                 type="circle"
-                percent={cacheHitRate}
-                size={108}
-                strokeColor="#279b88"
-                trailColor="#d0e6e0"
-                format={() => percent(overview.cache_hit_rate)}
+                percent={Number(cacheHitRate.toFixed(1))}
+                size={isCompact ? 64 : 96}
+                strokeWidth={6}
+                strokeColor={ringStrokeColor}
+                trailColor={ringTrailColor}
+                format={() => (
+                  <span className="model-calls-mono" style={{ fontSize: isCompact ? 12.5 : 15, fontWeight: 600, color: 'var(--app-text)' }}>
+                    {formatPercent(overview.cache_hit_rate)}
+                  </span>
+                )}
               />
-              <span>缓存命中率</span>
+              <div className="wb-hero-cache-text">
+                <span className="wb-hero-cache-title">缓存命中率</span>
+                <span className="wb-hero-cache-sub">
+                  {overview.cache_read_tokens > 0
+                    ? `已复用 ${formatCompact(overview.cache_read_tokens)} Token`
+                    : '暂无缓存命中'}
+                </span>
+              </div>
             </div>
           </section>
 
-          <section className="workboard-utility-grid" aria-label="使用补充指标">
-            <div>
-              <span><TeamOutlined />活跃用户</span>
-              <strong>{number(overview.active_users)}</strong>
+          <section className="model-calls-kpi-grid" aria-label="使用补充指标">
+            <div className="model-calls-kpi-card kpi-tone-blue">
+              <div className="model-calls-kpi-head">
+                <span className="model-calls-kpi-label">活跃用户</span>
+                <span className="model-calls-kpi-icon"><TeamOutlined /></span>
+              </div>
+              <strong className="model-calls-kpi-value">
+                <ExactNumber value={overview.active_users} />
+              </strong>
+              <span className="model-calls-kpi-sub">
+                活跃创作者 {formatCompact(activity.active_creators)} 人
+              </span>
             </div>
-            <div>
-              <span><PieChartOutlined />缓存读取</span>
-              <strong>{number(overview.cache_read_tokens)}</strong>
+
+            <div className="model-calls-kpi-card kpi-tone-emerald">
+              <div className="model-calls-kpi-head">
+                <span className="model-calls-kpi-label">缓存读取</span>
+                <span className="model-calls-kpi-icon"><DatabaseOutlined /></span>
+              </div>
+              <strong className="model-calls-kpi-value">
+                <ExactNumber value={overview.cache_read_tokens} />
+              </strong>
+              <span className="model-calls-kpi-sub">
+                占总输入 {formatPercent(overview.cache_hit_rate)}
+              </span>
             </div>
-            <div>
-              <span><PieChartOutlined />缓存写入</span>
-              <strong>{number(overview.cache_write_tokens)}</strong>
+
+            <div className="model-calls-kpi-card kpi-tone-violet">
+              <div className="model-calls-kpi-head">
+                <span className="model-calls-kpi-label">缓存写入</span>
+                <span className="model-calls-kpi-icon"><CloudUploadOutlined /></span>
+              </div>
+              <strong className="model-calls-kpi-value">
+                <ExactNumber value={overview.cache_write_tokens} />
+              </strong>
+              <span className="model-calls-kpi-sub">
+                提示词前缀创建总量
+              </span>
             </div>
-            <div className="is-warning">
-              <span><WarningOutlined />未上报用量</span>
-              <strong>{number(overview.usage_unreported_calls)}</strong>
+
+            <div className="model-calls-kpi-card kpi-tone-amber">
+              <div className="model-calls-kpi-head">
+                <span className="model-calls-kpi-label">未上报用量</span>
+                <span className="model-calls-kpi-icon"><WarningOutlined /></span>
+              </div>
+              <strong className="model-calls-kpi-value">
+                <ExactNumber value={overview.usage_unreported_calls} />
+              </strong>
+              <span className="model-calls-kpi-sub">
+                {overview.usage_unreported_calls === 0
+                  ? '用量上报完整'
+                  : `占总调用 ${unreportedRate.toFixed(1)}%`}
+              </span>
             </div>
           </section>
 
-          <section className="workboard-data-grid">
-            <Card title="模型调用排行" className="workboard-data-card">
-              <Table
-                size="small"
-                columns={modelColumns}
-                dataSource={data.model_ranking}
-                rowKey="model_id"
-                pagination={false}
-                scroll={{ x: 'max-content' }}
-                locale={{ emptyText: '当前权限下暂无模型调用' }}
-              />
-            </Card>
-            <div className="workboard-side-stack">
-              <Card title="用户调用排行" className="workboard-data-card">
+          <section className="wb-data-grid">
+            <Card
+              size="small"
+              className="admin-modern-card"
+              title={
+                <Space size={8}>
+                  <span>模型调用排行</span>
+                  {data.model_ranking.length > 0 && (
+                    <span className="ui-count">{data.model_ranking.length}</span>
+                  )}
+                </Space>
+              }
+              extra={
+                isAdmin && (
+                  <Button
+                    type="link"
+                    size="small"
+                    style={{ paddingInline: 0 }}
+                    onClick={() => navigate('/admin/model-calls')}
+                  >
+                    请求日志 <ArrowRightOutlined />
+                  </Button>
+                )
+              }
+            >
+              {isCompact ? (
+                data.model_ranking.length === 0 ? (
+                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前权限下暂无模型调用" />
+                ) : (
+                  <div className="admin-card-list" aria-label="模型调用排行">
+                    {data.model_ranking.map((record, index) => {
+                      const share = totalModelRankCalls > 0 ? (record.call_count * 100) / totalModelRankCalls : 0
+                      return (
+                        <article className="admin-record-card" key={record.model_id}>
+                          <div className="admin-record-card-head">
+                            <div className="admin-record-card-title">
+                              <span className={rankBadgeClass(index)}>{index + 1}</span>
+                              <span className="wb-rank-name">{record.display_name}</span>
+                            </div>
+                            <strong className="model-calls-mono" style={{ fontSize: 13, whiteSpace: 'nowrap' }}>
+                              {formatCompact(record.call_count)} 次
+                            </strong>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <span className="wb-mini-bar is-rank" style={{ marginTop: 0 }} aria-hidden="true">
+                              <span style={{ width: `${Math.max(2, (record.call_count / maxModelCalls) * 100)}%` }} />
+                            </span>
+                            {totalModelRankCalls > 0 && (
+                              <span className="wb-rank-share">{share >= 0.1 ? `${share.toFixed(1)}%` : '<0.1%'}</span>
+                            )}
+                          </div>
+                          <div className="admin-record-metrics">
+                            <div className="admin-record-metric">
+                              <span className="admin-record-metric-label">输入 Token</span>
+                              <span className="admin-record-metric-val model-calls-mono">
+                                {formatCompact(record.input_tokens)}
+                              </span>
+                            </div>
+                            <div className="admin-record-metric">
+                              <span className="admin-record-metric-label">输出 Token</span>
+                              <span className="admin-record-metric-val model-calls-mono">
+                                {formatCompact(record.output_tokens)}
+                              </span>
+                            </div>
+                            <div className="admin-record-metric">
+                              <span className="admin-record-metric-label">缓存 / 命中</span>
+                              <span className="admin-record-metric-val model-calls-mono">
+                                {formatCompact(record.cache_read_tokens)} · {formatPercent(record.cache_hit_rate)}
+                              </span>
+                            </div>
+                          </div>
+                        </article>
+                      )
+                    })}
+                  </div>
+                )
+              ) : (
                 <Table
                   size="small"
-                  columns={userColumns}
-                  dataSource={data.user_ranking}
-                  rowKey={(row) => row.user_id ?? `deleted-${row.display_name}`}
+                  className="model-calls-table"
+                  columns={modelColumns}
+                  dataSource={data.model_ranking}
+                  rowKey="model_id"
                   pagination={false}
                   scroll={{ x: 'max-content' }}
-                  locale={{ emptyText: '当前权限下暂无用户调用' }}
+                  locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前权限下暂无模型调用" /> }}
                 />
+              )}
+            </Card>
+
+            <div className="wb-side-stack">
+              <Card
+                size="small"
+                className="admin-modern-card"
+                title={
+                  <Space size={8}>
+                    <span>用户调用排行</span>
+                    {data.user_ranking.length > 0 && (
+                      <span className="ui-count">{data.user_ranking.length}</span>
+                    )}
+                  </Space>
+                }
+              >
+                {isCompact ? (
+                  data.user_ranking.length === 0 ? (
+                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前权限下暂无用户调用" />
+                  ) : (
+                    <div className="admin-card-list" aria-label="用户调用排行">
+                      {data.user_ranking.map((record, index) => (
+                        <article className="admin-record-card" key={record.user_id ?? `deleted-${record.display_name}`}>
+                          <div className="admin-record-card-head">
+                            <div className="admin-record-card-title">
+                              <span className={rankBadgeClass(index)}>{index + 1}</span>
+                              <span className="wb-rank-name">{record.display_name}</span>
+                              {record.username && record.username !== record.display_name && (
+                                <Text type="secondary" style={{ fontSize: 11, fontWeight: 400 }}>@{record.username}</Text>
+                              )}
+                            </div>
+                            <strong className="model-calls-mono" style={{ fontSize: 13 }}>
+                              {formatCompact(record.call_count)} 次
+                            </strong>
+                          </div>
+                          <span className="wb-mini-bar is-user" aria-hidden="true">
+                            <span style={{ width: `${Math.max(2, (record.call_count / maxUserCalls) * 100)}%` }} />
+                          </span>
+                          <div className="admin-record-metrics">
+                            <div className="admin-record-metric">
+                              <span className="admin-record-metric-label">输入</span>
+                              <span className="admin-record-metric-val model-calls-mono">{formatCompact(record.input_tokens)}</span>
+                            </div>
+                            <div className="admin-record-metric">
+                              <span className="admin-record-metric-label">输出</span>
+                              <span className="admin-record-metric-val model-calls-mono">{formatCompact(record.output_tokens)}</span>
+                            </div>
+                            <div className="admin-record-metric">
+                              <span className="admin-record-metric-label">命中率</span>
+                              <span className="admin-record-metric-val">
+                                <HitRatePill value={record.cache_hit_rate} />
+                              </span>
+                            </div>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  )
+                ) : (
+                  <Table
+                    size="small"
+                    className="model-calls-table"
+                    columns={userColumns}
+                    dataSource={data.user_ranking}
+                    rowKey={(row) => row.user_id ?? `deleted-${row.display_name}`}
+                    pagination={false}
+                    scroll={{ x: 'max-content' }}
+                    locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前权限下暂无用户调用" /> }}
+                  />
+                )}
               </Card>
-              <section className="workboard-tweet-section" aria-label="推文创作活动">
-                <div className="workboard-section-heading">
-                  <div><Title level={5}>推文创作活动</Title><Text type="secondary">全站内容与版本汇总</Text></div>
-                  <FileTextOutlined />
+
+              <Card
+                size="small"
+                className="admin-modern-card"
+                aria-label="推文创作活动"
+                title={
+                  <Space size={6}>
+                    <FileTextOutlined style={{ color: 'var(--app-text-muted)', fontSize: 13 }} />
+                    <span>推文创作活动</span>
+                  </Space>
+                }
+                extra={
+                  <Button
+                    type="link"
+                    size="small"
+                    style={{ paddingInline: 0 }}
+                    onClick={() => navigate('/workbench')}
+                  >
+                    推文工作台 <ArrowRightOutlined />
+                  </Button>
+                }
+              >
+                <div className="wb-activity-matrix">
+                  <div className="wb-activity-tiles">
+                    <div className="wb-activity-tile">
+                      <span>推文总数</span>
+                      <strong><ExactNumber value={activity.total_documents} /></strong>
+                    </div>
+                    <div className="wb-activity-tile">
+                      <span>本期新建</span>
+                      <strong><ExactNumber value={activity.created_documents} /></strong>
+                    </div>
+                    <div className="wb-activity-tile">
+                      <span>活跃创作者</span>
+                      <strong><ExactNumber value={activity.active_creators} /></strong>
+                    </div>
+                  </div>
+                  <div className="wb-activity-tiles cols-2">
+                    <div className="wb-activity-tile">
+                      <span>AI 协作版本</span>
+                      <strong><ExactNumber value={activity.ai_versions} /></strong>
+                    </div>
+                    <div className="wb-activity-tile">
+                      <span>手动与恢复版本</span>
+                      <strong><ExactNumber value={activity.manual_versions} /></strong>
+                    </div>
+                  </div>
                 </div>
-                <div className="workboard-tweet-grid">
-                  <Statistic title="推文总数" value={activity.total_documents} formatter={(value) => number(Number(value))} />
-                  <Statistic title="本期新建" value={activity.created_documents} formatter={(value) => number(Number(value))} />
-                  <Statistic title="活跃创作者" value={activity.active_creators} formatter={(value) => number(Number(value))} />
-                  <Statistic title="AI 版本" value={activity.ai_versions} formatter={(value) => number(Number(value))} />
-                  <Statistic title="手动与恢复版本" value={activity.manual_versions} formatter={(value) => number(Number(value))} />
+                <div
+                  className="wb-version-track"
+                  role="img"
+                  aria-label={`AI 版本占 ${aiVersionShare.toFixed(0)}%，手动与恢复版本占 ${manualVersionShare.toFixed(0)}%`}
+                >
+                  <span className="wb-version-track-ai" style={{ width: `${aiVersionShare}%` }} />
                 </div>
-                <div className="workboard-version-bar" aria-label={`AI 版本占 ${aiVersionShare.toFixed(0)}%，手动与恢复版本占 ${(100 - aiVersionShare).toFixed(0)}%`}>
-                  <span style={{ width: `${aiVersionShare}%` }} />
+                <div className="wb-version-legend">
+                  <span>
+                    <i className="wb-version-dot is-ai" />
+                    AI 版本 · {formatCompact(activity.ai_versions)}
+                    {totalVersions > 0 ? ` (${aiVersionShare.toFixed(0)}%)` : ''}
+                  </span>
+                  <span>
+                    <i className="wb-version-dot is-manual" />
+                    手动与恢复 · {formatCompact(activity.manual_versions)}
+                    {totalVersions > 0 ? ` (${manualVersionShare.toFixed(0)}%)` : ''}
+                  </span>
                 </div>
-                <div className="workboard-version-legend"><span>AI 版本</span><span>手动与恢复版本</span></div>
-              </section>
+              </Card>
             </div>
           </section>
         </>

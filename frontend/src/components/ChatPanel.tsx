@@ -1394,8 +1394,13 @@ export default function ChatPanel({
           if (!conversationError) return null
           const lastMessage = messages[messages.length - 1]
           if (lastMessage?.role === 'assistant') {
+            const normalizedError = conversationError.trim()
+            const normalizedContent = lastMessage.content.trim()
             const lastFailure = splitAssistantFailureContent(lastMessage.content).failureMessage
-            if (lastFailure && (lastFailure === conversationError.trim() || lastMessage.content.includes(conversationError.trim()))) {
+            if (
+              normalizedContent === normalizedError
+              || (lastFailure && (lastFailure === normalizedError || normalizedContent.includes(normalizedError)))
+            ) {
               return null
             }
           }

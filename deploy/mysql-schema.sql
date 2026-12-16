@@ -16,13 +16,13 @@ CREATE TABLE ai_providers (
 	api_key_encrypted MEDIUMTEXT NOT NULL,
 	created_at DATETIME NOT NULL DEFAULT now(),
 	PRIMARY KEY (id)
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE app_runtime_locks (
 	name VARCHAR(96) NOT NULL,
 	PRIMARY KEY (name)
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE document_content_objects (
@@ -35,7 +35,7 @@ CREATE TABLE document_content_objects (
 	html_size INTEGER NOT NULL,
 	PRIMARY KEY (id),
 	FOREIGN KEY(base_object_id) REFERENCES document_content_objects (id) ON DELETE SET NULL
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_document_content_objects_base_object_id ON document_content_objects (base_object_id);
 CREATE UNIQUE INDEX ix_document_content_objects_checksum ON document_content_objects (checksum);
 
@@ -65,7 +65,7 @@ CREATE TABLE gzh_theme_generations (
 	updated_at DATETIME NOT NULL DEFAULT now(),
 	finished_at DATETIME,
 	PRIMARY KEY (id)
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_gzh_theme_generations_theme_id ON gzh_theme_generations (theme_id);
 CREATE INDEX ix_gzh_theme_generations_user_id ON gzh_theme_generations (user_id);
 
@@ -109,7 +109,13 @@ CREATE TABLE model_call_records (
 	started_at DATETIME NOT NULL,
 	finished_at DATETIME,
 	PRIMARY KEY (id)
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX ix_model_call_records_source_id_source ON model_call_records (source_id, source);
+
+CREATE INDEX ix_model_call_records_kind_source_started ON model_call_records (model_kind, source, started_at);
+
+CREATE INDEX ix_model_call_records_name_display ON model_call_records (model_name, model_display_name);
 CREATE INDEX ix_model_call_records_client_ip ON model_call_records (client_ip);
 CREATE INDEX ix_model_call_records_document_started ON model_call_records (document_id, started_at);
 CREATE INDEX ix_model_call_records_model_started ON model_call_records (model_id, started_at);
@@ -124,7 +130,7 @@ CREATE TABLE schema_migrations (
 	version VARCHAR(96) NOT NULL,
 	applied_at DATETIME NOT NULL DEFAULT now(),
 	PRIMARY KEY (version)
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE storage_configs (
@@ -139,7 +145,7 @@ CREATE TABLE storage_configs (
 	custom_domain VARCHAR(256) NOT NULL,
 	updated_at DATETIME NOT NULL DEFAULT now(),
 	PRIMARY KEY (id)
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE user_groups (
@@ -148,7 +154,7 @@ CREATE TABLE user_groups (
 	created_at DATETIME NOT NULL DEFAULT now(),
 	PRIMARY KEY (id),
 	CONSTRAINT uq_user_groups_name UNIQUE (name)
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE users (
@@ -161,7 +167,7 @@ CREATE TABLE users (
 	is_active BOOL NOT NULL,
 	created_at DATETIME NOT NULL DEFAULT now(),
 	PRIMARY KEY (id)
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE UNIQUE INDEX ix_users_username ON users (username);
 
 
@@ -174,7 +180,7 @@ CREATE TABLE wechat_accounts (
 	created_at DATETIME NOT NULL DEFAULT now(),
 	updated_at DATETIME NOT NULL DEFAULT now(),
 	PRIMARY KEY (id)
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE UNIQUE INDEX ix_wechat_accounts_app_id ON wechat_accounts (app_id);
 
 
@@ -195,7 +201,7 @@ CREATE TABLE ai_image_models (
 	deleted_at DATETIME,
 	PRIMARY KEY (id),
 	FOREIGN KEY(provider_id) REFERENCES ai_providers (id) ON DELETE CASCADE
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_ai_image_models_deleted_at ON ai_image_models (deleted_at);
 CREATE INDEX ix_ai_image_models_provider_id ON ai_image_models (provider_id);
 
@@ -222,7 +228,7 @@ CREATE TABLE ai_models (
 	created_at DATETIME NOT NULL DEFAULT now(),
 	PRIMARY KEY (id),
 	FOREIGN KEY(provider_id) REFERENCES ai_providers (id) ON DELETE CASCADE
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE app_branding (
@@ -236,7 +242,7 @@ CREATE TABLE app_branding (
 	updated_at DATETIME NOT NULL DEFAULT now(),
 	PRIMARY KEY (id),
 	FOREIGN KEY(updated_by_id) REFERENCES users (id) ON DELETE SET NULL
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE article_typography_settings (
@@ -252,7 +258,7 @@ CREATE TABLE article_typography_settings (
 	updated_at DATETIME NOT NULL DEFAULT now(),
 	PRIMARY KEY (id),
 	FOREIGN KEY(updated_by_id) REFERENCES users (id) ON DELETE SET NULL
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE chat_layout_references (
@@ -272,7 +278,7 @@ CREATE TABLE chat_layout_references (
 	created_at DATETIME NOT NULL DEFAULT now(),
 	PRIMARY KEY (reference_id),
 	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_chat_layout_references_expires_at ON chat_layout_references (expires_at);
 CREATE INDEX ix_chat_layout_references_user_id ON chat_layout_references (user_id);
 
@@ -291,7 +297,7 @@ CREATE TABLE client_ip_settings (
 	updated_at DATETIME NOT NULL DEFAULT now(),
 	PRIMARY KEY (id),
 	FOREIGN KEY(updated_by_id) REFERENCES users (id) ON DELETE SET NULL
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE concurrency_settings (
@@ -308,7 +314,7 @@ CREATE TABLE concurrency_settings (
 	updated_at DATETIME NOT NULL DEFAULT now(),
 	PRIMARY KEY (id),
 	FOREIGN KEY(updated_by_id) REFERENCES users (id) ON DELETE SET NULL
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE document_groups (
@@ -323,7 +329,9 @@ CREATE TABLE document_groups (
 	CONSTRAINT uq_document_groups_owner_name UNIQUE (owner_id, name),
 	FOREIGN KEY(owner_id) REFERENCES users (id) ON DELETE CASCADE,
 	FOREIGN KEY(last_modified_by_id) REFERENCES users (id) ON DELETE SET NULL
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX ix_document_groups_updated_id ON document_groups (updated_at, id);
 
 
 CREATE TABLE group_concurrency_rules (
@@ -338,7 +346,7 @@ CREATE TABLE group_concurrency_rules (
 	updated_at DATETIME NOT NULL DEFAULT now(),
 	PRIMARY KEY (group_id),
 	FOREIGN KEY(group_id) REFERENCES user_groups (id) ON DELETE CASCADE
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE gzh_theme_reference_assets (
@@ -354,7 +362,7 @@ CREATE TABLE gzh_theme_reference_assets (
 	PRIMARY KEY (id),
 	FOREIGN KEY(uploader_id) REFERENCES users (id) ON DELETE CASCADE,
 	UNIQUE (object_key)
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_gzh_theme_reference_assets_expires_at ON gzh_theme_reference_assets (expires_at);
 CREATE INDEX ix_gzh_theme_reference_assets_uploader_id ON gzh_theme_reference_assets (uploader_id);
 
@@ -376,7 +384,7 @@ CREATE TABLE gzh_themes (
 	updated_at DATETIME NOT NULL DEFAULT now(),
 	PRIMARY KEY (id),
 	FOREIGN KEY(created_by_id) REFERENCES users (id) ON DELETE SET NULL
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_gzh_themes_active_version_id ON gzh_themes (active_version_id);
 CREATE UNIQUE INDEX ix_gzh_themes_slug ON gzh_themes (slug);
 
@@ -388,7 +396,7 @@ CREATE TABLE image_library_settings (
 	updated_at DATETIME NOT NULL DEFAULT now(),
 	PRIMARY KEY (id),
 	FOREIGN KEY(updated_by_id) REFERENCES users (id) ON DELETE SET NULL
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE layout_capture_sessions (
@@ -403,7 +411,7 @@ CREATE TABLE layout_capture_sessions (
 	created_at DATETIME NOT NULL DEFAULT now(),
 	PRIMARY KEY (id),
 	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_layout_capture_sessions_expires_at ON layout_capture_sessions (expires_at);
 CREATE INDEX ix_layout_capture_sessions_user_id ON layout_capture_sessions (user_id);
 
@@ -429,20 +437,18 @@ CREATE TABLE operation_logs (
 	created_at DATETIME NOT NULL DEFAULT now(),
 	PRIMARY KEY (id),
 	FOREIGN KEY(actor_user_id) REFERENCES users (id) ON DELETE SET NULL
-);
-CREATE INDEX ix_operation_logs_action ON operation_logs (action);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX ix_operation_logs_status_created ON operation_logs (status, created_at);
+
+CREATE INDEX ix_operation_logs_resource_type_created ON operation_logs (resource_type, created_at);
 CREATE INDEX ix_operation_logs_action_created ON operation_logs (action, created_at);
 CREATE INDEX ix_operation_logs_actor_created ON operation_logs (actor_user_id, created_at);
-CREATE INDEX ix_operation_logs_client_ip ON operation_logs (client_ip);
 CREATE INDEX ix_operation_logs_client_ip_created ON operation_logs (client_ip, created_at);
-CREATE INDEX ix_operation_logs_created_at ON operation_logs (created_at);
 CREATE INDEX ix_operation_logs_created_status ON operation_logs (created_at, status);
 CREATE INDEX ix_operation_logs_document_created ON operation_logs (document_id, created_at);
-CREATE INDEX ix_operation_logs_document_id ON operation_logs (document_id);
 CREATE INDEX ix_operation_logs_resource ON operation_logs (resource_type, resource_id);
 CREATE INDEX ix_operation_logs_session_id ON operation_logs (session_id);
-CREATE INDEX ix_operation_logs_status ON operation_logs (status);
-
 
 CREATE TABLE refresh_sessions (
 	id VARCHAR(32) NOT NULL,
@@ -451,7 +457,7 @@ CREATE TABLE refresh_sessions (
 	expires_at DATETIME NOT NULL,
 	PRIMARY KEY (id),
 	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_refresh_sessions_expires_at ON refresh_sessions (expires_at);
 CREATE INDEX ix_refresh_sessions_user_id ON refresh_sessions (user_id);
 
@@ -467,7 +473,7 @@ CREATE TABLE template_categories (
 	PRIMARY KEY (id),
 	FOREIGN KEY(created_by_id) REFERENCES users (id) ON DELETE SET NULL,
 	FOREIGN KEY(updated_by_id) REFERENCES users (id) ON DELETE SET NULL
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE UNIQUE INDEX ix_template_categories_name ON template_categories (name);
 
 
@@ -481,7 +487,7 @@ CREATE TABLE user_concurrency_rules (
 	updated_at DATETIME NOT NULL DEFAULT now(),
 	PRIMARY KEY (user_id),
 	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE user_group_members (
@@ -490,7 +496,7 @@ CREATE TABLE user_group_members (
 	PRIMARY KEY (group_id, user_id),
 	FOREIGN KEY(group_id) REFERENCES user_groups (id) ON DELETE CASCADE,
 	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE wechat_account_group_access (
@@ -499,7 +505,7 @@ CREATE TABLE wechat_account_group_access (
 	PRIMARY KEY (account_id, group_id),
 	FOREIGN KEY(account_id) REFERENCES wechat_accounts (id) ON DELETE CASCADE,
 	FOREIGN KEY(group_id) REFERENCES user_groups (id) ON DELETE CASCADE
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE wechat_account_user_access (
@@ -508,7 +514,7 @@ CREATE TABLE wechat_account_user_access (
 	PRIMARY KEY (account_id, user_id),
 	FOREIGN KEY(account_id) REFERENCES wechat_accounts (id) ON DELETE CASCADE,
 	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE wechat_body_image_materials (
@@ -524,7 +530,7 @@ CREATE TABLE wechat_body_image_materials (
 	PRIMARY KEY (id),
 	CONSTRAINT uq_wechat_body_image_source_hash UNIQUE (account_id, source_url_sha256),
 	FOREIGN KEY(account_id) REFERENCES wechat_accounts (id) ON DELETE CASCADE
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_wechat_body_image_account_content_hash ON wechat_body_image_materials (account_id, content_sha256);
 CREATE INDEX ix_wechat_body_image_materials_account_id ON wechat_body_image_materials (account_id);
 
@@ -538,7 +544,7 @@ CREATE TABLE wechat_cover_materials (
 	PRIMARY KEY (id),
 	CONSTRAINT uq_wechat_cover_material_hash UNIQUE (account_id, content_sha256),
 	FOREIGN KEY(account_id) REFERENCES wechat_accounts (id) ON DELETE CASCADE
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_wechat_cover_materials_account_id ON wechat_cover_materials (account_id);
 
 
@@ -557,7 +563,7 @@ CREATE TABLE chat_layout_reference_assets (
 	PRIMARY KEY (id),
 	CONSTRAINT uq_chat_layout_reference_asset UNIQUE (reference_id, asset_id),
 	FOREIGN KEY(reference_id) REFERENCES chat_layout_references (reference_id) ON DELETE CASCADE
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_chat_layout_reference_assets_reference_id ON chat_layout_reference_assets (reference_id);
 
 
@@ -567,7 +573,7 @@ CREATE TABLE document_group_visible_user_groups (
 	PRIMARY KEY (document_group_id, user_group_id),
 	FOREIGN KEY(document_group_id) REFERENCES document_groups (id) ON DELETE CASCADE,
 	FOREIGN KEY(user_group_id) REFERENCES user_groups (id) ON DELETE CASCADE
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE document_group_visible_users (
@@ -576,7 +582,7 @@ CREATE TABLE document_group_visible_users (
 	PRIMARY KEY (document_group_id, user_id),
 	FOREIGN KEY(document_group_id) REFERENCES document_groups (id) ON DELETE CASCADE,
 	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE documents (
@@ -609,7 +615,13 @@ CREATE TABLE documents (
 	FOREIGN KEY(group_id) REFERENCES document_groups (id) ON DELETE SET NULL,
 	FOREIGN KEY(created_by_id) REFERENCES users (id) ON DELETE SET NULL,
 	FOREIGN KEY(last_modified_by_id) REFERENCES users (id) ON DELETE SET NULL
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX ix_documents_group_updated_id ON documents (group_id, updated_at, id);
+
+CREATE INDEX ix_documents_updated_id ON documents (updated_at, id);
+
+CREATE INDEX ix_documents_created_author ON documents (created_at, created_by_id);
 
 
 CREATE TABLE gzh_theme_versions (
@@ -629,7 +641,7 @@ CREATE TABLE gzh_theme_versions (
 	CONSTRAINT uq_gzh_theme_versions_theme_version UNIQUE (theme_id, version),
 	FOREIGN KEY(theme_id) REFERENCES gzh_themes (id) ON DELETE CASCADE,
 	FOREIGN KEY(created_by_id) REFERENCES users (id) ON DELETE SET NULL
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_gzh_theme_versions_theme_id ON gzh_theme_versions (theme_id);
 
 
@@ -639,7 +651,7 @@ CREATE TABLE image_model_group_access (
 	PRIMARY KEY (model_id, group_id),
 	FOREIGN KEY(model_id) REFERENCES ai_image_models (id) ON DELETE CASCADE,
 	FOREIGN KEY(group_id) REFERENCES user_groups (id) ON DELETE CASCADE
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE image_model_user_access (
@@ -648,7 +660,7 @@ CREATE TABLE image_model_user_access (
 	PRIMARY KEY (model_id, user_id),
 	FOREIGN KEY(model_id) REFERENCES ai_image_models (id) ON DELETE CASCADE,
 	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE model_group_access (
@@ -657,7 +669,7 @@ CREATE TABLE model_group_access (
 	PRIMARY KEY (model_id, group_id),
 	FOREIGN KEY(model_id) REFERENCES ai_models (id) ON DELETE CASCADE,
 	FOREIGN KEY(group_id) REFERENCES user_groups (id) ON DELETE CASCADE
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE model_user_access (
@@ -666,7 +678,7 @@ CREATE TABLE model_user_access (
 	PRIMARY KEY (model_id, user_id),
 	FOREIGN KEY(model_id) REFERENCES ai_models (id) ON DELETE CASCADE,
 	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE template_generations (
@@ -684,7 +696,7 @@ CREATE TABLE template_generations (
 	PRIMARY KEY (id),
 	FOREIGN KEY(model_id) REFERENCES ai_models (id) ON DELETE RESTRICT,
 	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_template_generations_user_id ON template_generations (user_id);
 
 
@@ -703,7 +715,7 @@ CREATE TABLE template_library_items (
 	FOREIGN KEY(category_id) REFERENCES template_categories (id) ON DELETE SET NULL,
 	FOREIGN KEY(created_by_id) REFERENCES users (id) ON DELETE SET NULL,
 	FOREIGN KEY(updated_by_id) REFERENCES users (id) ON DELETE SET NULL
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_template_library_items_category_id ON template_library_items (category_id);
 CREATE INDEX ix_template_library_items_name ON template_library_items (name);
 CREATE INDEX ix_template_library_items_updated_at ON template_library_items (updated_at);
@@ -722,7 +734,9 @@ CREATE TABLE chat_sessions (
 	PRIMARY KEY (id),
 	FOREIGN KEY(document_id) REFERENCES documents (id) ON DELETE CASCADE,
 	FOREIGN KEY(image_model_id) REFERENCES ai_image_models (id) ON DELETE SET NULL
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX ix_chat_sessions_document_archive_updated ON chat_sessions (document_id, is_archived, updated_at, id);
 CREATE INDEX ix_chat_sessions_document_id ON chat_sessions (document_id);
 CREATE INDEX ix_chat_sessions_image_model_id ON chat_sessions (image_model_id);
 CREATE INDEX ix_chat_sessions_is_archived ON chat_sessions (is_archived);
@@ -737,7 +751,7 @@ CREATE TABLE document_agent_memories (
 	PRIMARY KEY (id),
 	CONSTRAINT uq_document_agent_memories_document UNIQUE (document_id),
 	FOREIGN KEY(document_id) REFERENCES documents (id) ON DELETE CASCADE
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_document_agent_memories_document_id ON document_agent_memories (document_id);
 
 
@@ -746,7 +760,7 @@ CREATE TABLE document_image_grants (
 	object_key VARCHAR(512) NOT NULL,
 	PRIMARY KEY (document_id, object_key),
 	FOREIGN KEY(document_id) REFERENCES documents (id) ON DELETE CASCADE
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE document_imports (
@@ -766,7 +780,9 @@ CREATE TABLE document_imports (
 	FOREIGN KEY(owner_id) REFERENCES users (id) ON DELETE CASCADE,
 	UNIQUE (source_object_key),
 	FOREIGN KEY(document_id) REFERENCES documents (id) ON DELETE SET NULL
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX ix_document_imports_status_expires ON document_imports (status, expires_at);
 
 
 CREATE TABLE document_shares (
@@ -789,7 +805,7 @@ CREATE TABLE document_shares (
 	FOREIGN KEY(document_id) REFERENCES documents (id) ON DELETE SET NULL,
 	FOREIGN KEY(created_by_id) REFERENCES users (id) ON DELETE SET NULL,
 	FOREIGN KEY(revoked_by_id) REFERENCES users (id) ON DELETE SET NULL
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_document_shares_created_at ON document_shares (created_at);
 CREATE INDEX ix_document_shares_created_by_id ON document_shares (created_by_id);
 CREATE INDEX ix_document_shares_document_created ON document_shares (document_id, created_at);
@@ -816,7 +832,9 @@ CREATE TABLE document_versions (
 	FOREIGN KEY(document_id) REFERENCES documents (id) ON DELETE CASCADE,
 	FOREIGN KEY(content_object_id) REFERENCES document_content_objects (id) ON DELETE SET NULL,
 	FOREIGN KEY(created_by_id) REFERENCES users (id) ON DELETE SET NULL
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX ix_document_versions_created_source_author ON document_versions (created_at, source, created_by_id);
 CREATE INDEX ix_document_versions_content_object_id ON document_versions (content_object_id);
 CREATE INDEX ix_document_versions_document_id ON document_versions (document_id);
 
@@ -827,7 +845,7 @@ CREATE TABLE document_visible_user_groups (
 	PRIMARY KEY (document_id, user_group_id),
 	FOREIGN KEY(document_id) REFERENCES documents (id) ON DELETE CASCADE,
 	FOREIGN KEY(user_group_id) REFERENCES user_groups (id) ON DELETE CASCADE
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE document_visible_users (
@@ -836,7 +854,7 @@ CREATE TABLE document_visible_users (
 	PRIMARY KEY (document_id, user_id),
 	FOREIGN KEY(document_id) REFERENCES documents (id) ON DELETE CASCADE,
 	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE image_library_assets (
@@ -862,7 +880,13 @@ CREATE TABLE image_library_assets (
 	FOREIGN KEY(owner_id) REFERENCES users (id) ON DELETE CASCADE,
 	FOREIGN KEY(document_id) REFERENCES documents (id) ON DELETE SET NULL,
 	UNIQUE (object_key)
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX ix_image_library_assets_deleted_created_id ON image_library_assets (deleted_at, created_at, id);
+
+CREATE INDEX ix_image_library_assets_deleted_owner_created ON image_library_assets (deleted_at, owner_id, created_at, id);
+
+CREATE INDEX ix_image_library_assets_deleted_shared_created ON image_library_assets (deleted_at, is_shared, created_at, id);
 CREATE INDEX ix_image_library_assets_created_at ON image_library_assets (created_at);
 CREATE INDEX ix_image_library_assets_deleted_at ON image_library_assets (deleted_at);
 CREATE INDEX ix_image_library_assets_document_id ON image_library_assets (document_id);
@@ -884,7 +908,7 @@ CREATE TABLE template_image_assets (
 	PRIMARY KEY (id),
 	FOREIGN KEY(template_id) REFERENCES template_library_items (id) ON DELETE CASCADE,
 	UNIQUE (object_key)
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_template_image_assets_template_id ON template_image_assets (template_id);
 
 
@@ -907,7 +931,7 @@ CREATE TABLE web_article_imports (
 	PRIMARY KEY (id),
 	FOREIGN KEY(owner_id) REFERENCES users (id) ON DELETE CASCADE,
 	FOREIGN KEY(document_id) REFERENCES documents (id) ON DELETE SET NULL
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_web_article_imports_expires_at ON web_article_imports (expires_at);
 CREATE INDEX ix_web_article_imports_owner_id ON web_article_imports (owner_id);
 
@@ -928,7 +952,7 @@ CREATE TABLE wechat_drafts (
 	FOREIGN KEY(document_id) REFERENCES documents (id) ON DELETE CASCADE,
 	FOREIGN KEY(account_id) REFERENCES wechat_accounts (id) ON DELETE RESTRICT,
 	FOREIGN KEY(created_by_id) REFERENCES users (id) ON DELETE SET NULL
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_wechat_drafts_account_id ON wechat_drafts (account_id);
 CREATE INDEX ix_wechat_drafts_document_id ON wechat_drafts (document_id);
 
@@ -956,7 +980,7 @@ CREATE TABLE chat_context_snapshots (
 	PRIMARY KEY (id),
 	CONSTRAINT uq_chat_context_snapshots_active_slot UNIQUE (session_id, active_slot),
 	FOREIGN KEY(session_id) REFERENCES chat_sessions (id) ON DELETE CASCADE
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_chat_context_snapshots_session_active ON chat_context_snapshots (session_id, is_active);
 CREATE INDEX ix_chat_context_snapshots_session_id ON chat_context_snapshots (session_id);
 
@@ -969,7 +993,7 @@ CREATE TABLE chat_history_archives (
 	created_at DATETIME NOT NULL DEFAULT now(),
 	PRIMARY KEY (id),
 	FOREIGN KEY(session_id) REFERENCES chat_sessions (id) ON DELETE CASCADE
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_chat_history_archives_session_created ON chat_history_archives (session_id, created_at);
 CREATE INDEX ix_chat_history_archives_session_id ON chat_history_archives (session_id);
 CREATE INDEX ix_chat_history_archives_source_message_id ON chat_history_archives (source_message_id);
@@ -992,7 +1016,7 @@ CREATE TABLE chat_session_layout_references (
 	PRIMARY KEY (id),
 	CONSTRAINT uq_chat_session_layout_reference_session UNIQUE (session_id),
 	FOREIGN KEY(session_id) REFERENCES chat_sessions (id) ON DELETE CASCADE
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_chat_session_layout_references_session_id ON chat_session_layout_references (session_id);
 
 
@@ -1007,7 +1031,7 @@ CREATE TABLE chat_session_memories (
 	PRIMARY KEY (id),
 	CONSTRAINT uq_chat_session_memories_session UNIQUE (session_id),
 	FOREIGN KEY(session_id) REFERENCES chat_sessions (id) ON DELETE CASCADE
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_chat_session_memories_session_id ON chat_session_memories (session_id);
 
 
@@ -1021,7 +1045,7 @@ CREATE TABLE chat_session_template_attachments (
 	CONSTRAINT uq_chat_session_template_attachment UNIQUE (session_id, template_id),
 	FOREIGN KEY(session_id) REFERENCES chat_sessions (id) ON DELETE CASCADE,
 	FOREIGN KEY(template_id) REFERENCES template_library_items (id) ON DELETE CASCADE
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_chat_session_template_attachments_session_id ON chat_session_template_attachments (session_id);
 CREATE INDEX ix_chat_session_template_attachments_template_id ON chat_session_template_attachments (template_id);
 
@@ -1037,7 +1061,7 @@ CREATE TABLE document_import_assets (
 	PRIMARY KEY (id),
 	FOREIGN KEY(import_id) REFERENCES document_imports (id) ON DELETE CASCADE,
 	UNIQUE (object_key)
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_document_import_assets_import_id ON document_import_assets (import_id);
 
 
@@ -1053,7 +1077,7 @@ CREATE TABLE document_share_visits (
 	PRIMARY KEY (id),
 	CONSTRAINT uq_document_share_visit_session UNIQUE (share_id, visitor_session_hash),
 	FOREIGN KEY(share_id) REFERENCES document_shares (id) ON DELETE SET NULL
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_document_share_visits_first_seen_at ON document_share_visits (first_seen_at);
 CREATE INDEX ix_document_share_visits_share_id ON document_share_visits (share_id);
 CREATE INDEX ix_document_share_visits_share_seen ON document_share_visits (share_id, first_seen_at);
@@ -1083,7 +1107,7 @@ CREATE TABLE gzh_theme_proposals (
 	FOREIGN KEY(document_id) REFERENCES documents (id) ON DELETE CASCADE,
 	FOREIGN KEY(session_id) REFERENCES chat_sessions (id) ON DELETE SET NULL,
 	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_gzh_theme_proposals_document_id ON gzh_theme_proposals (document_id);
 CREATE INDEX ix_gzh_theme_proposals_user_id ON gzh_theme_proposals (user_id);
 
@@ -1124,7 +1148,7 @@ CREATE TABLE image_generations (
 	FOREIGN KEY(session_id) REFERENCES chat_sessions (id) ON DELETE SET NULL,
 	FOREIGN KEY(model_id) REFERENCES ai_image_models (id) ON DELETE RESTRICT,
 	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_image_generations_created_at ON image_generations (created_at);
 CREATE INDEX ix_image_generations_document_id ON image_generations (document_id);
 CREATE INDEX ix_image_generations_model_id ON image_generations (model_id);
@@ -1145,7 +1169,7 @@ CREATE TABLE web_article_import_assets (
 	PRIMARY KEY (id),
 	CONSTRAINT uq_web_article_import_asset UNIQUE (import_id, asset_id),
 	FOREIGN KEY(import_id) REFERENCES web_article_imports (id) ON DELETE CASCADE
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_web_article_import_assets_import_id ON web_article_import_assets (import_id);
 
 
@@ -1173,7 +1197,9 @@ CREATE TABLE chat_messages (
 	FOREIGN KEY(session_id) REFERENCES chat_sessions (id) ON DELETE CASCADE,
 	FOREIGN KEY(created_by_id) REFERENCES users (id) ON DELETE SET NULL,
 	FOREIGN KEY(history_archive_id) REFERENCES chat_history_archives (id) ON DELETE SET NULL
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX ix_chat_messages_session_visible_id ON chat_messages (session_id, is_superseded, id);
 CREATE INDEX ix_chat_messages_created_by_id ON chat_messages (created_by_id);
 CREATE INDEX ix_chat_messages_gzh_theme_proposal_id ON chat_messages (gzh_theme_proposal_id);
 CREATE INDEX ix_chat_messages_history_archive_id ON chat_messages (history_archive_id);
@@ -1190,7 +1216,7 @@ CREATE TABLE chat_session_theme_contexts (
 	CONSTRAINT uq_chat_session_theme_context_session UNIQUE (session_id),
 	FOREIGN KEY(session_id) REFERENCES chat_sessions (id) ON DELETE CASCADE,
 	FOREIGN KEY(gzh_theme_proposal_id) REFERENCES gzh_theme_proposals (id) ON DELETE CASCADE
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_chat_session_theme_contexts_gzh_theme_proposal_id ON chat_session_theme_contexts (gzh_theme_proposal_id);
 CREATE INDEX ix_chat_session_theme_contexts_session_id ON chat_session_theme_contexts (session_id);
 
@@ -1212,7 +1238,7 @@ CREATE TABLE generated_image_assets (
 	PRIMARY KEY (id),
 	FOREIGN KEY(generation_id) REFERENCES image_generations (id) ON DELETE CASCADE,
 	UNIQUE (object_key)
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_generated_image_assets_created_at ON generated_image_assets (created_at);
 CREATE INDEX ix_generated_image_assets_generation_id ON generated_image_assets (generation_id);
 CREATE INDEX ix_generated_image_assets_is_applied ON generated_image_assets (is_applied);
@@ -1252,7 +1278,15 @@ CREATE TABLE agent_runs (
 	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE,
 	FOREIGN KEY(user_message_id) REFERENCES chat_messages (id) ON DELETE CASCADE,
 	FOREIGN KEY(assistant_message_id) REFERENCES chat_messages (id) ON DELETE SET NULL
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX ix_agent_runs_document_status_created ON agent_runs (document_id, status, created_at);
+
+CREATE INDEX ix_agent_runs_user_created ON agent_runs (user_id, created_at);
+
+CREATE INDEX ix_agent_runs_created_user ON agent_runs (created_at, user_id);
+
+CREATE INDEX ix_agent_runs_status_finished ON agent_runs (status, finished_at);
 CREATE INDEX ix_agent_runs_document_status ON agent_runs (document_id, status);
 CREATE INDEX ix_agent_runs_lease_expires_at ON agent_runs (lease_expires_at);
 CREATE INDEX ix_agent_runs_session_id ON agent_runs (session_id);
@@ -1275,7 +1309,7 @@ CREATE TABLE chat_image_attachments (
 	FOREIGN KEY(document_id) REFERENCES documents (id) ON DELETE CASCADE,
 	FOREIGN KEY(uploader_id) REFERENCES users (id) ON DELETE CASCADE,
 	FOREIGN KEY(message_id) REFERENCES chat_messages (id) ON DELETE CASCADE
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_chat_image_attachments_document_id ON chat_image_attachments (document_id);
 CREATE INDEX ix_chat_image_attachments_message_id ON chat_image_attachments (message_id);
 CREATE INDEX ix_chat_image_attachments_object_key ON chat_image_attachments (object_key);
@@ -1300,7 +1334,7 @@ CREATE TABLE chat_text_attachments (
 	FOREIGN KEY(session_id) REFERENCES chat_sessions (id) ON DELETE CASCADE,
 	FOREIGN KEY(uploader_id) REFERENCES users (id) ON DELETE CASCADE,
 	FOREIGN KEY(message_id) REFERENCES chat_messages (id) ON DELETE CASCADE
-)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_chat_text_attachments_document_id ON chat_text_attachments (document_id);
 CREATE INDEX ix_chat_text_attachments_message_id ON chat_text_attachments (message_id);
 CREATE INDEX ix_chat_text_attachments_session_id ON chat_text_attachments (session_id);
@@ -1317,7 +1351,7 @@ CREATE TABLE agent_run_events (
 	PRIMARY KEY (id),
 	CONSTRAINT uq_agent_run_events_run_sequence UNIQUE (run_id, sequence),
 	FOREIGN KEY(run_id) REFERENCES agent_runs (id) ON DELETE CASCADE
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_agent_run_events_created_at ON agent_run_events (created_at);
 CREATE INDEX ix_agent_run_events_run_id ON agent_run_events (run_id);
 CREATE INDEX ix_agent_run_events_run_sequence ON agent_run_events (run_id, sequence);
@@ -1341,7 +1375,7 @@ CREATE TABLE chat_context_events (
 	FOREIGN KEY(session_id) REFERENCES chat_sessions (id) ON DELETE CASCADE,
 	FOREIGN KEY(run_id) REFERENCES agent_runs (id) ON DELETE SET NULL,
 	FOREIGN KEY(message_id) REFERENCES chat_messages (id) ON DELETE SET NULL
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_chat_context_events_document_id ON chat_context_events (document_id);
 CREATE INDEX ix_chat_context_events_message_id ON chat_context_events (message_id);
 CREATE INDEX ix_chat_context_events_run_id ON chat_context_events (run_id);
@@ -1369,7 +1403,7 @@ CREATE TABLE chat_tool_outputs (
 	FOREIGN KEY(document_id) REFERENCES documents (id) ON DELETE CASCADE,
 	FOREIGN KEY(session_id) REFERENCES chat_sessions (id) ON DELETE CASCADE,
 	FOREIGN KEY(run_id) REFERENCES agent_runs (id) ON DELETE CASCADE
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_chat_tool_outputs_document_id ON chat_tool_outputs (document_id);
 CREATE INDEX ix_chat_tool_outputs_expires_at ON chat_tool_outputs (expires_at);
 CREATE INDEX ix_chat_tool_outputs_run_id ON chat_tool_outputs (run_id);
@@ -1405,7 +1439,7 @@ CREATE TABLE chat_user_questions (
 	FOREIGN KEY(session_id) REFERENCES chat_sessions (id) ON DELETE CASCADE,
 	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE,
 	FOREIGN KEY(model_id) REFERENCES ai_models (id) ON DELETE RESTRICT
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX ix_chat_user_questions_document_id ON chat_user_questions (document_id);
 CREATE INDEX ix_chat_user_questions_run_id ON chat_user_questions (run_id);
 CREATE INDEX ix_chat_user_questions_session_id ON chat_user_questions (session_id);

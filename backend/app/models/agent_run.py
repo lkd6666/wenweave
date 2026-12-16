@@ -29,6 +29,10 @@ class AgentRun(Base):
 
     __tablename__ = "agent_runs"
     __table_args__ = (
+        Index("ix_agent_runs_document_status_created", "document_id", "status", "created_at"),
+        Index("ix_agent_runs_user_created", "user_id", "created_at"),
+        Index("ix_agent_runs_created_user", "created_at", "user_id"),
+        Index("ix_agent_runs_status_finished", "status", "finished_at"),
         UniqueConstraint("user_id", "client_request_id", name="uq_agent_run_user_request"),
         Index("ix_agent_runs_document_status", "document_id", "status"),
         Index("ix_agent_runs_status_lease", "status", "lease_expires_at"),

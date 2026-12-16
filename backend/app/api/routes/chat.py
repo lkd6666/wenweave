@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.responses import Response
 from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.exc import DBAPIError, IntegrityError
-from sqlalchemy.orm import Load, Session
+from sqlalchemy.orm import Load, Session, defer, selectinload, with_expression
 from sse_starlette.sse import EventSourceResponse
 
 from app.api.deps import get_current_user
@@ -254,6 +254,7 @@ from app.services.chat_images import (
     read_attachment_bytes,
     ordered_image_attachments,
     user_message_content,
+    _storage_if_configured as _chat_image_storage_if_configured,
 )
 
 router = APIRouter(prefix="/api/documents", tags=["chat"])
@@ -345,7 +346,7 @@ CHAT_IMAGE_PREVIEW_TOKEN_MINUTES = 5
 USER_QUESTION_TIMEOUT_CLIENT_REQUEST_PREFIX = "system-timeout:"
 USER_QUESTION_TIMEOUT_RETRY_DELAY_SECONDS = 0.5
 _user_question_timeout_tasks: dict[str, asyncio.Task[None]] = {}
-USER_QUESTION_SNAPSHOT_INTERVAL_SECONDS = 1.0
+USER_QUESTION_SNAPSHOT_INTERVAL_SECONDS = 5.0
 
 
 def _is_context_limit_error(message: str) -> bool:
@@ -365,8 +366,9 @@ def _layout_reference_context_prompt(reference: dict | None) -> str:
     )
 
 
-def _get_accessible_document(db: Session, document_id: int, user: User) -> Document:
-    document = db.get(Document, document_id)
+def _get_accessible_document(db: Session, document_id: int, user: User, *, include_html: bool = True) -> Document:
+    options = () if include_html else (defer(Document.current_html),)
+    document = db.get(Document, document_id, options=options)
     if not document or not can_access_document(user, document):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文档不存在")
     return document
@@ -803,8 +805,9 @@ class _PendingQuestionBroker:
         cached = self._snapshots.get(user_id)
         if cached is not None:
             self._offer(queue, cached)
+        elif len(subscribers) == 1:
+            self._wake.set()
         self._ensure_task()
-        self._wake.set()
         try:
             while True:
                 yield await queue.get()
@@ -813,7 +816,8 @@ class _PendingQuestionBroker:
             if not subscribers:
                 self._subscribers.pop(user_id, None)
                 self._snapshots.pop(user_id, None)
-            self._wake.set()
+            if not self._subscribers:
+                self._wake.set()
 
     async def _run(self) -> None:
         try:
@@ -822,7 +826,7 @@ class _PendingQuestionBroker:
                 user_ids = list(self._subscribers)
                 try:
                     snapshots = await asyncio.to_thread(_pending_user_question_snapshots, user_ids)
-                except Exception:  # noqa: BLE001 - a later one-second pass retries a transient database failure.
+                except Exception:  # A later pass retries a transient database failure.
                     logger.warning("pending_question_snapshot_batch_failed", exc_info=True)
                     snapshots = {}
                 for user_id in user_ids:
@@ -1764,23 +1768,28 @@ def _persist_restart_failure(db: Session, run: AgentRun, document: Document) -> 
 
 
 @router.post("/{document_id}/chat-images", response_model=ChatImageAttachmentRead, status_code=status.HTTP_201_CREATED)
-async def upload_chat_image(
+def upload_chat_image(
     document_id: int,
     file: UploadFile = File(...),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
-    _get_accessible_document(db, document_id, current_user)
     attachment: ChatImageAttachment | None = None
     committed = False
     try:
-        data = await file.read(MAX_CHAT_IMAGE_BYTES + 1)
+        data = file.file.read(MAX_CHAT_IMAGE_BYTES + 1)
+        _get_accessible_document(db, document_id, current_user, include_html=False)
+        storage = _chat_image_storage_if_configured(db)
+        if storage is not None:
+            db.expunge(storage)
+        db.commit()
         attachment = create_attachment(
             db,
             document_id=document_id,
             uploader_id=current_user.id,
             data=data,
             filename=file.filename or "image",
+            storage_config=storage,
         )
         db.commit()
         committed = True
@@ -1803,7 +1812,7 @@ async def upload_chat_image(
                 logger.exception("Unable to compensate failed chat image upload %s", attachment.id)
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="聊天图片保存失败，请稍后重试") from exc
     finally:
-        await file.close()
+        file.file.close()
 
 
 @router.post(
@@ -1894,15 +1903,16 @@ def get_chat_image_content(document_id: int, attachment_id: str, token: str, db:
         raise denied
     if user is None or not user.is_active:
         raise denied
-    _get_accessible_document(db, document_id, user)
+    _get_accessible_document(db, document_id, user, include_html=False)
     attachment = db.get(ChatImageAttachment, attachment_id)
     if not attachment or attachment.document_id != document_id:
         raise denied
+    content_type = attachment.content_type
     try:
-        data = read_attachment_bytes(db, attachment)
+        data = read_attachment_bytes(db, attachment, release_db=True)
     except ChatImageError:
         raise denied
-    return Response(data, media_type=attachment.content_type, headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300"})
+    return Response(data, media_type=content_type, headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300"})
 
 
 def _restart_failure_events(
@@ -2380,10 +2390,10 @@ def list_messages(
     include_hidden: bool = False,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    limit: Annotated[int | None, Query(ge=1, le=100)] = None,
+    limit: Annotated[int | None, Query(ge=1, le=100)] = 100,
     before_id: Annotated[int | None, Query(ge=1)] = None,
 ) -> list[dict]:
-    document = _get_accessible_document(db, document_id, current_user)
+    document = _get_accessible_document(db, document_id, current_user, include_html=False)
     session = _get_chat_session(db, document_id, session_id) if session_id else _default_chat_session(db, document_id)
     orphaned_runs = (
         db.query(AgentRun)
@@ -2430,13 +2440,15 @@ def list_messages(
         assistant_message.reasoning_trace_json = json.dumps(recovered_turn.reasoning_trace, ensure_ascii=False)
         assistant_message.turn_blocks_json = json.dumps(recovered_turn.turn_blocks, ensure_ascii=False)
         changed = True
-    query = _session_message_query(db, session, include_hidden=include_hidden)
+    query = _session_message_query(db, session, include_hidden=include_hidden).options(
+        defer(ChatMessage.html_before), defer(ChatMessage.html_after),
+        selectinload(ChatMessage.created_by), selectinload(ChatMessage.image_attachments),
+        selectinload(ChatMessage.text_attachments),
+        with_expression(ChatMessage.projected_can_revert, ChatMessage.can_revert_expression()),
+    )
     if before_id is not None:
         query = query.filter(ChatMessage.id < before_id)
-    if limit is None:
-        messages = query.order_by(ChatMessage.id).all()
-    else:
-        messages = list(reversed(query.order_by(ChatMessage.id.desc()).limit(limit).all()))
+    messages = list(reversed(query.order_by(ChatMessage.id.desc()).limit(limit or 100).all()))
     for item in messages:
         if item.role == MessageRole.ASSISTANT:
             changed = _settle_persisted_assistant_message(item) or changed
@@ -2450,10 +2462,11 @@ def list_messages(
     messages_by_id = {item.id: item for item in messages}
     for run in interrupted_runs:
         changed = persist_recovered_context(db, messages_by_id[run.assistant_message_id], run.id) or changed
+    usage_by_message = _assistant_message_model_usage(db, messages)
+    payload = [_message_read(item, current_user, usage_by_message.get(item.id)) for item in messages]
     if changed:
         db.commit()
-    usage_by_message = _assistant_message_model_usage(db, messages)
-    return [_message_read(item, current_user, usage_by_message.get(item.id)) for item in messages]
+    return payload
 
 
 @router.get("/{document_id}/chat-sessions/{session_id}/history-archives", response_model=list[ChatHistoryArchiveRead])
@@ -2795,7 +2808,6 @@ def get_active_run(
             AgentRun.status.in_(ACTIVE_RUN_STATUSES),
         )
         .order_by(AgentRun.created_at.desc())
-        .with_for_update()
         .first()
     )
     if not run:
@@ -2843,9 +2855,8 @@ def get_chat_run(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> AgentRunRead:
-    db.query(Document).filter(Document.id == document_id).with_for_update().first()
     document = _get_accessible_document(db, document_id, current_user)
-    run = db.query(AgentRun).filter(AgentRun.id == run_id).with_for_update().one_or_none()
+    run = db.get(AgentRun, run_id)
     if not run or run.document_id != document_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="执行记录不存在")
     if run.status == AgentRunStatus.FAILED and not run.assistant_message_id:
@@ -3889,14 +3900,14 @@ def submit_pending_compliance_check_result(
 
 
 @router.get("/{document_id}/chat-runs/{run_id}/events")
-async def stream_chat_run_events(
+def stream_chat_run_events(
     document_id: int,
     run_id: str,
     after: int = 0,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> EventSourceResponse:
-    document = _get_accessible_document(db, document_id, current_user)
+    _get_accessible_document(db, document_id, current_user, include_html=False)
     run = db.get(AgentRun, run_id)
     if not run or run.document_id != document_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="执行记录不存在")
@@ -3909,7 +3920,10 @@ async def stream_chat_run_events(
         recover_expired_agent_runs(db)
         db.expire_all()
         run = db.get(AgentRun, run_id)
-        document = db.get(Document, document_id)
+        if not run:
+            raise HTTPException(status_code=404, detail="执行记录不存在")
+    run_user_id = run.user_id
+    db.close()
 
     async def event_generator():
         async for item in agent_run_manager.events_after(
@@ -3924,7 +3938,7 @@ async def stream_chat_run_events(
                 )
             ],
         ):
-            if item.event == "compliance_check_request" and run.user_id != current_user.id:
+            if item.event == "compliance_check_request" and run_user_id != current_user.id:
                 continue
             if item.event == "user_question" and not await asyncio.to_thread(
                 _is_current_waiting_question_event,

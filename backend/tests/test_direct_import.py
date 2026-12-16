@@ -544,26 +544,22 @@ class DirectImportRouteTests(unittest.TestCase):
         self.db.commit()
         document = documents.create_document(DocumentCreate(title="本地图片"), self.user, self.db)
         png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
-        uploaded = asyncio.run(
-            documents.upload_document_image(
-                document.id,
-                self._upload(png, "image.png", "image/png"),
-                self.user,
-                self.db,
-            )
+        uploaded = documents.upload_document_image(
+            document.id,
+            self._upload(png, "image.png", "image/png"),
+            self.user,
+            self.db,
         )
         self.assertRegex(uploaded.url, r"^/api/documents/local-images/[0-9a-f]{32}\.png$")
         image_name = uploaded.url.rsplit("/", 1)[-1]
         response = documents.get_local_manual_image(image_name)
         self.assertEqual(response.media_type, "image/png")
         with self.assertRaises(HTTPException) as context:
-            asyncio.run(
-                documents.upload_document_image(
-                    document.id,
-                    self._upload(b"<svg onload=alert(1) />", "image.png", "image/png"),
-                    self.user,
-                    self.db,
-                )
+            documents.upload_document_image(
+                document.id,
+                self._upload(b"<svg onload=alert(1) />", "image.png", "image/png"),
+                self.user,
+                self.db,
             )
         self.assertEqual(context.exception.status_code, 400)
 

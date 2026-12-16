@@ -219,29 +219,34 @@ export default function TemplateLibraryPanel({
   const [themeError, setThemeError] = useState<string | null>(null)
   const templateContentRef = useRef<HTMLDivElement>(null)
 
-  const loadTemplates = useCallback(async () => {
+  const loadTemplates = useCallback(async (signal?: AbortSignal) => {
     setLoading(true)
     setError(null)
     try {
       const categoryId = typeof categoryFilter === 'number' ? categoryFilter : undefined
       const [nextCategories, nextTemplates] = await Promise.all([
-        templateLibraryApi.listCategories(),
-        templateLibraryApi.listTemplates({ categoryId, query, sort }),
+        templateLibraryApi.listCategories(signal),
+        templateLibraryApi.listTemplates({ categoryId, query, sort, signal }),
       ])
+      if (signal?.aborted) return
       setCategories(nextCategories)
       setTemplates(categoryFilter === 'uncategorized'
         ? nextTemplates.filter((template) => template.category_id === null)
         : nextTemplates)
     } catch (err) {
-      setError(asErrorMessage(err, '模板库加载失败'))
+      if (!signal?.aborted) setError(asErrorMessage(err, '模板库加载失败'))
     } finally {
-      setLoading(false)
+      if (!signal?.aborted) setLoading(false)
     }
   }, [categoryFilter, query, sort])
 
+  const [templateReload, setTemplateReload] = useState(0)
   useEffect(() => {
-    if (tab === 'templates') void loadTemplates()
-  }, [loadTemplates, tab])
+    if (tab !== 'templates') return
+    const controller = new AbortController()
+    void loadTemplates(controller.signal)
+    return () => controller.abort()
+  }, [loadTemplates, tab, templateReload])
 
   useEffect(() => {
     if (!generation || !['pending', 'running'].includes(generation.status)) return
@@ -262,33 +267,38 @@ export default function TemplateLibraryPanel({
     })
   }, [modelId, models])
 
-  const loadThemes = useCallback(async () => {
+  const loadThemes = useCallback(async (signal?: AbortSignal) => {
     setThemeLoading(true)
     setThemeError(null)
     try {
-      const items = await gzhThemesApi.list()
+      const items = await gzhThemesApi.list(false, signal)
+      if (signal?.aborted) return
       setThemeItems(items)
-      const previewPairs = await Promise.all(items.map(async (theme) => {
-        try {
-          const preview = await gzhThemesApi.preview(theme.key)
-          return [theme.key, preview.html] as const
-        } catch {
-          return [theme.key, ''] as const
-        }
-      }))
-      setThemePreviews(Object.fromEntries(previewPairs))
+      setThemePreviews({})
+      for (let start = 0; start < items.length && !signal?.aborted; start += 3) {
+        const previews = await Promise.all(items.slice(start, start + 3).map(async (theme) => {
+          const html = await gzhThemesApi.preview(theme.key, signal).then((result) => result.html).catch(() => '')
+          return [theme.key, html] as const
+        }))
+        if (!signal?.aborted) setThemePreviews((current) => ({ ...current, ...Object.fromEntries(previews) }))
+      }
     } catch (err) {
+      if (signal?.aborted) return
       setThemeItems([])
       setThemePreviews({})
       setThemeError(asErrorMessage(err, '主题库加载失败'))
     } finally {
-      setThemeLoading(false)
+      if (!signal?.aborted) setThemeLoading(false)
     }
   }, [])
 
+  const [themeReload, setThemeReload] = useState(0)
   useEffect(() => {
-    if (tab === 'themes') void loadThemes()
-  }, [loadThemes, tab])
+    if (tab !== 'themes') return
+    const controller = new AbortController()
+    void loadThemes(controller.signal)
+    return () => controller.abort()
+  }, [loadThemes, tab, themeReload])
 
   useEffect(() => {
     if (!collection?.html.trim()) return
@@ -569,7 +579,7 @@ export default function TemplateLibraryPanel({
               <Button aria-label="管理分类" type="text" size="small" icon={<FolderOpenOutlined />} onClick={() => setCategoryManagerOpen(true)} />
             </Tooltip>
           </div>
-          {error && <FriendlyErrorAlert error={error} title="加载组件失败" action={<Button size="small" onClick={() => void loadTemplates()}>重试</Button>} />}
+          {error && <FriendlyErrorAlert error={error} title="加载组件失败" action={<Button size="small" onClick={() => setTemplateReload((value) => value + 1)}>重试</Button>} />}
           {loading ? <div className="resource-library-loading"><Spin size="small" /></div> : templates.length ? (
             <>
               <Pagination
@@ -638,7 +648,7 @@ export default function TemplateLibraryPanel({
               </Tooltip>
             </div>
           )}
-          {themeError && <FriendlyErrorAlert error={themeError} title="加载主题失败" action={<Button size="small" onClick={() => void loadThemes()}>重试</Button>} />}
+          {themeError && <FriendlyErrorAlert error={themeError} title="加载主题失败" action={<Button size="small" onClick={() => setThemeReload((value) => value + 1)}>重试</Button>} />}
           {themeLoading ? <div className="resource-library-loading"><Spin size="small" /></div> : themeItems.length ? (
             <div className="theme-library-preview-list">
               {themeItems.map((theme) => {

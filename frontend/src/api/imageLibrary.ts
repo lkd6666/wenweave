@@ -1,4 +1,4 @@
-import { api } from './client'
+import { LONG_REQUEST, api } from './client'
 import type { UploadOptions } from './client'
 import type { ChatImageAttachment, ImageLibraryAsset, ImageLibraryListResult, ImageLibraryMode, ImageLibrarySource } from '../types'
 
@@ -64,7 +64,7 @@ export const imageLibraryApi = {
     return api.upload<ImageLibraryAsset[]>(`/image-library/assets/upload?document_id=${documentId}`, formData, options)
   },
   importSearch: (documentId: number, candidateToken: string) =>
-    api.post<ImageLibraryAsset>('/image-library/assets/import-search', { document_id: documentId, candidate_token: candidateToken }),
+    api.post<ImageLibraryAsset>('/image-library/assets/import-search', { document_id: documentId, candidate_token: candidateToken }, LONG_REQUEST),
   rename: (assetId: string, name: string) =>
     api.patch<ImageLibraryAsset>(`/image-library/assets/${encodeURIComponent(assetId)}`, { name }),
   referenceChat: (assetId: string, documentId: number) =>

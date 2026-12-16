@@ -13,7 +13,7 @@ import jwt
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from sqlalchemy import desc
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, defer, selectinload
 
 from app.api.browser_capture_upload import BrowserCaptureUploadError, read_browser_capture_upload
 from app.api.deps import get_current_user
@@ -203,11 +203,18 @@ def _set_ai_editing_statuses(db: Session, documents: list[Document]) -> list[Doc
     return documents
 
 
-def _get_accessible_document(db: Session, document_id: int, user: User, *, for_update: bool = False) -> Document:
-    document = (
-        db.query(Document).filter(Document.id == document_id).populate_existing().with_for_update().first()
-        if for_update else db.get(Document, document_id)
-    )
+def _get_accessible_document(
+    db: Session,
+    document_id: int,
+    user: User,
+    *,
+    for_update: bool = False,
+    include_html: bool = True,
+) -> Document:
+    query = db.query(Document).filter(Document.id == document_id).populate_existing()
+    if not include_html:
+        query = query.options(defer(Document.current_html))
+    document = (query.with_for_update() if for_update else query).first()
     if not document or not can_access_document(user, document):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文档不存在")
     return _set_ai_editing_status(db, document)
@@ -623,6 +630,7 @@ def list_documents(current_user: User = Depends(get_current_user), db: Session =
     documents = (
         accessible_documents_query(db.query(Document), current_user)
         .options(
+            defer(Document.current_html),
             selectinload(Document.created_by),
             selectinload(Document.last_modified_by),
             selectinload(Document.allowed_users),
@@ -1209,7 +1217,7 @@ def get_document_source_access(
     document = (
         db.query(Document)
         .filter(Document.id == document_id)
-        .with_for_update()
+        .options(defer(Document.current_html))
         .first()
     )
     if not document or not can_access_document(current_user, document):
@@ -1317,6 +1325,28 @@ def update_document(
             detail="系统文章标题与微信标题必须一致",
         )
     next_title = payload.title if payload.title is not None else metadata_title
+    localization = None
+    current_html_changed = payload.current_html is not None and payload.current_html != document.current_html
+    if current_html_changed:
+        expected_html = document.current_html
+        try:
+            localization = _localize_html_for_document_save(db, document, payload.current_html)
+            document = (
+                db.query(Document).filter(Document.id == document_id)
+                .populate_existing().with_for_update().first()
+            )
+            if (
+                document is None
+                or not can_access_document(current_user, document)
+                or document.current_html != expected_html
+            ):
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="转存期间文档已变化，请刷新后再保存")
+            _ensure_document_not_being_edited_by_ai(db, document_id)
+        except Exception:
+            db.rollback()
+            if localization is not None:
+                cleanup_document_localization(db, localization)
+            raise
     if next_title is not None and _synchronize_document_title(document, next_title):
         changed = True
         version_changed = True
@@ -1340,8 +1370,7 @@ def update_document(
         _apply_visibility(document, db, visibility_mode, payload.allowed_user_ids, payload.allowed_group_ids)
         changed = True
     if payload.current_html is not None:
-        if document.current_html != payload.current_html:
-            localization = _localize_html_for_document_save(db, document, payload.current_html)
+        if current_html_changed and localization is not None:
             document.current_html = localization.html
             changed = True
             version_changed = True
@@ -1352,9 +1381,9 @@ def update_document(
             create_document_version(db, document, current_user.id, DocumentVersionSource.MANUAL, "手动保存")
         db.commit()
     except Exception:
-        if payload.current_html is not None and 'localization' in locals():
-            cleanup_document_localization(db, localization)
         db.rollback()
+        if localization is not None:
+            cleanup_document_localization(db, localization)
         raise
     db.refresh(document)
     if payload.current_html is not None:
@@ -1443,12 +1472,7 @@ def patch_document_content(
     db: Session = Depends(get_db),
 ) -> DocumentImageLocalizationResult:
     """Persist a compact client-side splice without returning the full HTML again."""
-    document = (
-        db.query(Document)
-        .filter(Document.id == document_id)
-        .with_for_update()
-        .first()
-    )
+    document = db.query(Document).filter(Document.id == document_id).with_for_update().first()
     if not document or not can_access_document(current_user, document):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文档不存在")
     _ensure_document_not_being_edited_by_ai(db, document.id)
@@ -1463,8 +1487,21 @@ def patch_document_content(
         )
     except DocumentVersionStorageError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="保存补丁无效") from exc
+    expected_html = document.current_html
+    db.commit()
     localization = _localize_html_for_document_save(db, document, next_html)
     try:
+        document = (
+            db.query(Document).filter(Document.id == document_id)
+            .populate_existing().with_for_update().first()
+        )
+        if (
+            document is None
+            or not can_access_document(current_user, document)
+            or document.current_html != expected_html
+        ):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="转存期间文档已变化，请刷新后再保存")
+        _ensure_document_not_being_edited_by_ai(db, document_id)
         document.current_html = localization.html
         touch_document(document, current_user.id)
         create_document_version(db, document, current_user.id, DocumentVersionSource.MANUAL, "手动保存")
@@ -1475,8 +1512,8 @@ def patch_document_content(
             html_validation=validate_html_structure(document.current_html).to_dict(),
         )
     except Exception:
-        cleanup_document_localization(db, localization)
         db.rollback()
+        cleanup_document_localization(db, localization)
         raise
 
 
@@ -1552,19 +1589,23 @@ async def localize_document_images(
 
 
 @router.post("/{document_id}/images", response_model=DocumentImageUpload)
-async def upload_document_image(
+def upload_document_image(
     document_id: int,
     file: UploadFile = File(...),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> DocumentImageUpload:
     """Upload a validated image to object storage, or to private local fallback storage."""
-    _get_accessible_document(db, document_id, current_user)
     try:
-        data = await file.read(MAX_REPLACEMENT_IMAGE_SIZE + 1)
+        data = file.file.read(MAX_REPLACEMENT_IMAGE_SIZE + 1)
+        _get_accessible_document(db, document_id, current_user, include_html=False)
         if len(data) > MAX_REPLACEMENT_IMAGE_SIZE:
             raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="图片不能超过 10MB")
-        url = store_document_image(db, data, document_id=document_id)
+        storage = _storage_if_configured(db)
+        if storage is not None:
+            db.expunge(storage)
+        db.commit()
+        url = store_document_image(db, data, document_id=document_id, storage_config=storage)
         db.commit()
         return DocumentImageUpload(url=url)
     except HTTPException:
@@ -1574,20 +1615,20 @@ async def upload_document_image(
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"图片上传失败: {exc}") from exc
     finally:
-        await file.close()
+        file.file.close()
 
 
 @router.post("/{document_id}/wechat-cover", response_model=WeChatCoverUpload)
-async def upload_wechat_cover(
+def upload_wechat_cover(
     document_id: int,
     file: UploadFile = File(...),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> WeChatCoverUpload:
     """Store a WeChat-compatible cover in the active backend for later server-side upload."""
-    _get_accessible_document(db, document_id, current_user)
     try:
-        data = await file.read(MAX_REPLACEMENT_IMAGE_SIZE + 1)
+        data = file.file.read(MAX_REPLACEMENT_IMAGE_SIZE + 1)
+        _get_accessible_document(db, document_id, current_user, include_html=False)
         if len(data) > MAX_REPLACEMENT_IMAGE_SIZE:
             raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="封面不能超过 10MB")
         image = local_uploads.inspect_image(data)
@@ -1596,7 +1637,13 @@ async def upload_wechat_cover(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="公众号封面仅支持 JPG、PNG、GIF 或 BMP 图片",
             )
-        url = store_document_image(db, data, f"wechat-cover.{image.extension}", document_id=document_id)
+        storage = _storage_if_configured(db)
+        if storage is not None:
+            db.expunge(storage)
+        db.commit()
+        url = store_document_image(
+            db, data, f"wechat-cover.{image.extension}", document_id=document_id, storage_config=storage,
+        )
         db.commit()
         return WeChatCoverUpload(url=url)
     except HTTPException:
@@ -1606,7 +1653,7 @@ async def upload_wechat_cover(
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"封面上传失败: {exc}") from exc
     finally:
-        await file.close()
+        file.file.close()
 
 
 @router.get("/{document_id}/wechat-drafts", response_model=list[WeChatDraftRead])

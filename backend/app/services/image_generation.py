@@ -883,7 +883,7 @@ async def run_generation(generation_id: str) -> None:
         is_edit_op = getattr(generation, "operation", ImageGenerationOperation.GENERATE) == ImageGenerationOperation.EDIT
         img_model = generation.model
         img_provider = img_model.provider if img_model is not None else None
-        call_tracker = ModelCallTracker(
+        call_tracker_kwargs = dict(
             model_id=int(generation.model_id),
             model_kind="image",
             user_id=int(generation.user_id),
@@ -901,12 +901,15 @@ async def run_generation(generation_id: str) -> None:
             is_stream=False,
             client_ip=str(getattr(generation, "origin_client_ip", "") or ""),
         )
+        call_tracker = await asyncio.to_thread(ModelCallTracker, **call_tracker_kwargs)
         try:
             result = await _call_provider_with_timeout(generation.model, generation, source_data)
         except BaseException as provider_exc:
-            call_tracker.fail(provider_exc)
+            await asyncio.to_thread(call_tracker.fail, provider_exc)
             raise
-        call_tracker.complete(result.usage if isinstance(result.usage, dict) and result.usage else None, http_status=200)
+        await asyncio.to_thread(
+            call_tracker.complete, result.usage if isinstance(result.usage, dict) and result.usage else None, http_status=200,
+        )
         generation = db.get(ImageGeneration, generation_id)
         if generation is None:
             return

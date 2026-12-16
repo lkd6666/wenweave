@@ -36,8 +36,9 @@ class Settings(BaseSettings):
 
     # MySQL 5.7+ / 8.0+，必须在 backend/.env 中替换用户、密码、主机和库名。
     DATABASE_URL: str = "mysql+pymysql://yibanpaiban:change-me@127.0.0.1:3306/yibanpaiban?charset=utf8mb4"
-    DATABASE_POOL_SIZE: int = Field(default=5, ge=1, le=32)
-    DATABASE_MAX_OVERFLOW: int = Field(default=0, ge=0, le=32)
+    DATABASE_POOL_SIZE: int = Field(default=10, ge=1, le=32)
+    DATABASE_MAX_OVERFLOW: int = Field(default=6, ge=0, le=32)
+    DATABASE_POOL_TIMEOUT_SECONDS: float = Field(default=15, gt=0)
 
     DEFAULT_ADMIN_USERNAME: str = "admin"
     DEFAULT_ADMIN_PASSWORD: str = "admin123"
@@ -140,7 +141,7 @@ class Settings(BaseSettings):
     CHAT_AGENT_EVENT_FLUSH_MAX_BYTES: int = 4 * 1024
     CHAT_AGENT_EVENT_PENDING_MAX_BYTES: int = 512 * 1024
     CHAT_AGENT_RUN_LOCAL_TTL_SECONDS: int = 300
-    CHAT_AGENT_LEASE_RECOVERY_INTERVAL_SECONDS: int = 5
+    CHAT_AGENT_LEASE_RECOVERY_INTERVAL_SECONDS: int = 15
     CHAT_AGENT_CONTEXT_STATS_STREAM_INTERVAL_SECONDS: float = 2.0
     CHAT_AGENT_MAX_CONCURRENT_RUNS: int = 10
     CHAT_AGENT_MAX_CONCURRENT_RUNS_PER_USER: int = 3

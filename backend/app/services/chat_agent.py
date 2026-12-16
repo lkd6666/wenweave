@@ -3450,7 +3450,7 @@ async def _stream_model_turn_with_retry(
         if attempt > 1:
             writer(retry_event(operation_id=operation_id, scope="model", phase="attempting",
                 attempt=attempt, policy=policy, reason=reason, turn=turn))
-        tracker = model_call_tracker_factory() if model_call_tracker_factory else None
+        tracker = await asyncio.to_thread(model_call_tracker_factory) if model_call_tracker_factory else None
         if tracker is not None and hasattr(tracker, "set_attempt"):
             tracker.set_attempt(attempt, turn=turn)
         last_chunk: Any = None
@@ -3540,10 +3540,10 @@ async def _stream_model_turn_with_retry(
                 # Some SDKs append an empty terminal chunk after the usage
                 # chunk. Keep the last complete usage-bearing chunk rather
                 # than whichever individual chunk happened to be last.
-                tracker.complete(usage_chunk or last_chunk)
+                await asyncio.to_thread(tracker.complete, usage_chunk or last_chunk)
         except BaseException as exc:  # noqa: BLE001 - cancellation is also a billable request attempt.
             if tracker:
-                tracker.fail(exc)
+                await asyncio.to_thread(tracker.fail, exc)
             if not isinstance(exc, Exception):
                 raise
             delay, retry_after = _provider_retry_delay(exc, attempt)

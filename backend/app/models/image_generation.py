@@ -3,7 +3,7 @@ from __future__ import annotations
 import enum
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, String, func
+from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, String, func, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -138,6 +138,11 @@ class ImageLibraryAsset(Base):
     """Reusable user-owned image material, uploaded or produced by AI."""
 
     __tablename__ = "image_library_assets"
+    __table_args__ = (
+        Index("ix_image_library_assets_deleted_created_id", "deleted_at", "created_at", "id"),
+        Index("ix_image_library_assets_deleted_owner_created", "deleted_at", "owner_id", "created_at", "id"),
+        Index("ix_image_library_assets_deleted_shared_created", "deleted_at", "is_shared", "created_at", "id"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     owner_id: Mapped[int] = mapped_column(ID_TYPE, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)

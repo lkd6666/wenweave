@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   Button,
@@ -152,6 +152,7 @@ export default function AdminConcurrencyPage() {
   const [config, setConfig] = useState<ConcurrencyConfig | null>(null)
   const [runtime, setRuntime] = useState<RuntimeOverview | null>(null)
   const [configLoading, setConfigLoading] = useState(false)
+  const runtimeRequest = useRef<AbortController | null>(null)
   const [runtimeLoading, setRuntimeLoading] = useState(false)
   const [savingGlobal, setSavingGlobal] = useState(false)
   const [cleaningStale, setCleaningStale] = useState(false)
@@ -190,19 +191,30 @@ export default function AdminConcurrencyPage() {
   }, [globalForm])
 
   const loadRuntime = useCallback(async (silent = false) => {
+    if (runtimeRequest.current) {
+      if (silent) return
+      runtimeRequest.current.abort()
+    }
+    const request = new AbortController()
+    runtimeRequest.current = request
     if (!silent) setRuntimeLoading(true)
     try {
-      setRuntime(await concurrencyApi.getRuntime())
+      const data = await concurrencyApi.getRuntime(request.signal)
+      if (!request.signal.aborted) setRuntime(data)
     } catch (err) {
-      if (!silent) showFriendlyErrorToast(err, { title: '加载实时运行状态失败' })
+      if (!silent && !request.signal.aborted) showFriendlyErrorToast(err, { title: '加载实时运行状态失败' })
     } finally {
-      if (!silent) setRuntimeLoading(false)
+      if (runtimeRequest.current === request) {
+        runtimeRequest.current = null
+        setRuntimeLoading(false)
+      }
     }
   }, [])
 
   useEffect(() => {
     void loadConfig()
     void loadRuntime()
+    return () => runtimeRequest.current?.abort()
   }, [loadConfig, loadRuntime])
 
   useEffect(() => {

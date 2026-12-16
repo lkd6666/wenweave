@@ -4,7 +4,12 @@
 [mysqld]
 innodb_buffer_pool_size=256M
 innodb_buffer_pool_instances=1
-max_connections=32
+max_connections=64
+innodb_lock_wait_timeout=10
+wait_timeout=2400
+interactive_timeout=2400
+slow_query_log=1
+long_query_time=1
 thread_cache_size=8
 table_open_cache=400
 table_definition_cache=400

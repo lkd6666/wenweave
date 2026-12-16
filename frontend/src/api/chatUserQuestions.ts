@@ -1,4 +1,4 @@
-import { ApiError, authenticatedFetch } from './client'
+import { readEventStream } from './client'
 import type { PendingChatUserQuestion } from '../types'
 
 const PENDING_QUESTION_EVENTS_URL = '/api/chat-user-questions/events'
@@ -33,39 +33,17 @@ export function parsePendingQuestionsSseChunk(buffer: string): {
 export async function* streamPendingChatUserQuestions(
   signal?: AbortSignal,
 ): AsyncGenerator<PendingChatUserQuestion[]> {
-  const response = await authenticatedFetch(PENDING_QUESTION_EVENTS_URL, {
+  let buffer = ''
+  for await (const chunk of readEventStream(PENDING_QUESTION_EVENTS_URL, {
     headers: { Accept: 'text/event-stream' },
     signal,
-  })
-  if (!response.ok) {
-    let detail: unknown = response.statusText
-    try {
-      const payload = await response.json() as { detail?: unknown }
-      detail = payload.detail ?? payload
-    } catch {
-      // Preserve the HTTP status text when the server did not return JSON.
-    }
-    throw new ApiError(response.status, detail)
+  })) {
+    const parsed = parsePendingQuestionsSseChunk(buffer + chunk)
+    buffer = parsed.rest
+    for (const snapshot of parsed.snapshots) yield snapshot
   }
-  if (!response.body) throw new ApiError(response.status, '待确认提醒连接未建立')
-
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const parsed = parsePendingQuestionsSseChunk(buffer)
-      buffer = parsed.rest
-      for (const snapshot of parsed.snapshots) yield snapshot
-    }
-    if (buffer.trim()) {
-      const parsed = parsePendingQuestionsSseChunk(`${buffer}\n\n`)
-      for (const snapshot of parsed.snapshots) yield snapshot
-    }
-  } finally {
-    reader.releaseLock()
+  if (buffer.trim()) {
+    const parsed = parsePendingQuestionsSseChunk(`${buffer}\n\n`)
+    for (const snapshot of parsed.snapshots) yield snapshot
   }
 }

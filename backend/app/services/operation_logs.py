@@ -8,6 +8,7 @@ import logging
 import re
 import threading
 import time
+from contextlib import closing
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, replace
 from typing import Any, Iterable
@@ -163,6 +164,7 @@ class _ClientIpPolicy:
 
 
 _client_ip_policy_lock = threading.Lock()
+_client_ip_refresh_lock = threading.Lock()
 # Cache only the DB override row (None when override is disabled or table unavailable)
 # so runtime mutations to Settings (e.g. tests patching TRUSTED_PROXY_CIDRS) apply immediately.
 _client_ip_policy_cache: tuple[float, _ClientIpPolicy | None] | None = None
@@ -170,7 +172,7 @@ _client_ip_policy_cache: tuple[float, _ClientIpPolicy | None] | None = None
 
 def invalidate_client_ip_settings_cache() -> None:
     global _client_ip_policy_cache
-    with _client_ip_policy_lock:
+    with _client_ip_refresh_lock, _client_ip_policy_lock:
         _client_ip_policy_cache = None
 
 
@@ -264,45 +266,41 @@ def _env_client_ip_policy() -> _ClientIpPolicy:
     )
 
 
-def _load_effective_client_ip_policy() -> _ClientIpPolicy:
+def refresh_client_ip_policy(*, force: bool = False) -> None:
+    """Refresh the process snapshot from a worker thread or a synchronous route."""
     global _client_ip_policy_cache
-    now = time.monotonic()
+    with _client_ip_refresh_lock:
+        with _client_ip_policy_lock:
+            cached = _client_ip_policy_cache
+        if not force and cached is not None and cached[0] > time.monotonic():
+            return
+        override = cached[1] if cached is not None else None
+        try:
+            with SessionLocal() as db:
+                row = db.get(ClientIpSettings, 1)
+                override = (
+                    _ClientIpPolicy(
+                        source="database",
+                        mode=_normalise_client_ip_mode(getattr(row, "client_ip_mode", "proxy")),
+                        proxy_cidrs=tuple(parse_trusted_proxy_cidrs(row.trusted_proxy_cidrs, strict=False)),
+                        cdn_cidrs=tuple(parse_trusted_proxy_cidrs(getattr(row, "trusted_cdn_proxies", "") or "", strict=False)),
+                        headers=tuple(parse_trusted_client_ip_headers(row.trusted_client_ip_headers, strict=False)),
+                        hops=max(0, min(10, int(row.trusted_proxy_hops or 0))),
+                        xff_fallback=_normalise_xff_fallback(getattr(row, "xff_fallback", "right_untrusted")),
+                        verify_token=_decrypt_optional_token(getattr(row, "cdn_origin_verify_token_encrypted", "")),
+                    )
+                    if row is not None and row.override_enabled else None
+                )
+        except Exception:
+            logger.warning("client_ip_policy_refresh_failed", exc_info=True)
+        with _client_ip_policy_lock:
+            _client_ip_policy_cache = (time.monotonic() + _CLIENT_IP_POLICY_TTL_SECONDS, override)
+
+
+def _cached_client_ip_policy() -> _ClientIpPolicy:
     with _client_ip_policy_lock:
         cached = _client_ip_policy_cache
-    if cached is not None and cached[0] > now:
-        if cached[1] is not None:
-            return cached[1]
-        return _env_client_ip_policy()
-    override: _ClientIpPolicy | None = None
-    db: Session | None = None
-    try:
-        db = SessionLocal()
-        row = db.get(ClientIpSettings, 1)
-        if row is not None and row.override_enabled:
-            override = _ClientIpPolicy(
-                source="database",
-                mode=_normalise_client_ip_mode(getattr(row, "client_ip_mode", "proxy")),
-                proxy_cidrs=tuple(parse_trusted_proxy_cidrs(row.trusted_proxy_cidrs, strict=False)),
-                cdn_cidrs=tuple(parse_trusted_proxy_cidrs(getattr(row, "trusted_cdn_proxies", "") or "", strict=False)),
-                headers=tuple(parse_trusted_client_ip_headers(row.trusted_client_ip_headers, strict=False)),
-                hops=max(0, min(10, int(row.trusted_proxy_hops or 0))),
-                xff_fallback=_normalise_xff_fallback(getattr(row, "xff_fallback", "right_untrusted")),
-                verify_token=_decrypt_optional_token(getattr(row, "cdn_origin_verify_token_encrypted", "")),
-            )
-    except Exception:
-        # Never break request logging when DB is unavailable or uninitialized (e.g. unit tests).
-        pass
-    finally:
-        if db is not None:
-            try:
-                db.close()
-            except Exception:
-                pass
-    with _client_ip_policy_lock:
-        _client_ip_policy_cache = (now + _CLIENT_IP_POLICY_TTL_SECONDS, override)
-    if override is not None:
-        return override
-    return _env_client_ip_policy()
+    return (cached[1] if cached else None) or _env_client_ip_policy()
 
 
 def _trusted_proxy_networks(cidrs: Iterable[str] | None = None) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
@@ -365,6 +363,7 @@ def _resolve_client_ip_detail(
     trusted_cdn_proxies: Iterable[str] | None = None,
     cdn_origin_verify_token: str | None = None,
     xff_fallback: str | None = None,
+    cached_only: bool = False,
 ) -> dict[str, Any]:
     explicit = (
         trusted_proxy_cidrs is not None
@@ -392,7 +391,9 @@ def _resolve_client_ip_detail(
             verify_token=str(cdn_origin_verify_token or "").strip(),
         )
     else:
-        policy = _load_effective_client_ip_policy()
+        if not cached_only:
+            refresh_client_ip_policy()
+        policy = _cached_client_ip_policy()
 
     provided_verify = request.headers.get(_CDN_ORIGIN_VERIFY_HEADER, "").strip()
     verify_present = bool(provided_verify)
@@ -525,6 +526,7 @@ def resolve_client_ip(
     trusted_cdn_proxies: Iterable[str] | None = None,
     cdn_origin_verify_token: str | None = None,
     xff_fallback: str | None = None,
+    cached_only: bool = False,
 ) -> str:
     """Resolve the user IP without trusting attacker-controlled proxy headers."""
     return str(
@@ -537,13 +539,14 @@ def resolve_client_ip(
             trusted_cdn_proxies=trusted_cdn_proxies,
             cdn_origin_verify_token=cdn_origin_verify_token,
             xff_fallback=xff_fallback,
+            cached_only=cached_only,
         )["resolved_ip"]
     )
 
 
-def diagnose_client_ip(request: Request) -> dict[str, Any]:
+def diagnose_client_ip(request: Request, *, cached_only: bool = False) -> dict[str, Any]:
     """Inspect proxy headers seen by the server for live administrator troubleshooting."""
-    detail = _resolve_client_ip_detail(request)
+    detail = _resolve_client_ip_detail(request, cached_only=cached_only)
     headers = {name: request.headers.get(name, "").strip() for name in _DIAGNOSTIC_IP_HEADERS}
     suggestions: list[str] = []
     peer_ip = detail["peer_ip"]
@@ -617,7 +620,7 @@ def diagnose_client_ip(request: Request) -> dict[str, Any]:
 def request_metadata(request: Request) -> OperationRequestMetadata:
     user_agent = re.sub(r"\s+", " ", request.headers.get("user-agent", "")).strip()
     return OperationRequestMetadata(
-        client_ip=resolve_client_ip(request),
+        client_ip=resolve_client_ip(request, cached_only=True),
         user_agent=_safe_text(user_agent, MAX_USER_AGENT_LENGTH),
     )
 
@@ -859,7 +862,7 @@ def _safe_request_details(request: Request) -> dict[str, Any]:
     return {key: _safe_text(payload[key]) for key in allowed if payload.get(key) not in (None, "")}
 
 
-def _actor_snapshot(authorization: str) -> tuple[int | None, str, str]:
+def _actor_snapshot(db: Session, authorization: str) -> tuple[int | None, str, str]:
     if not authorization.startswith("Bearer "):
         return None, "", ""
     try:
@@ -867,17 +870,11 @@ def _actor_snapshot(authorization: str) -> tuple[int | None, str, str]:
         user_id = int(payload.get("sub"))
     except Exception:  # noqa: BLE001 - invalid credentials must never break a request audit.
         return None, "", ""
-    db = SessionLocal()
-    try:
-        user = db.get(User, user_id)
-        if not user:
-            return None, "", ""
-        return user.id, user.username, user.display_name
-    finally:
-        db.close()
+    user = db.get(User, user_id)
+    return (user.id, user.username, user.display_name) if user else (None, "", "")
 
 
-def _target_snapshot(route: AuditRoute) -> str:
+def _target_snapshot(db: Session, route: AuditRoute) -> str:
     if not route.resource_id:
         return ""
     try:
@@ -900,47 +897,37 @@ def _target_snapshot(route: AuditRoute) -> str:
     entry = model_by_type.get(route.resource_type)
     if not entry:
         return ""
-    db = SessionLocal()
-    try:
-        target = db.get(entry[0], numeric_id)
-        return _safe_text(getattr(target, entry[1], ""), 256) if target else ""
-    except Exception:  # noqa: BLE001
-        logger.exception("operation_log_snapshot_failed resource=%s", route.resource_type)
-        return ""
-    finally:
-        db.close()
+    model, column_name = entry
+    value = db.query(getattr(model, column_name)).filter(model.id == numeric_id).scalar()
+    return _safe_text(value, 256) if value is not None else ""
 
 
-def _login_actor_snapshot(username: str) -> tuple[int | None, str, str]:
-    if not username:
-        return None, "", ""
-    db = SessionLocal()
+def _request_snapshots(
+    route: AuditRoute, authorization: str, username: str, refresh_token: str,
+) -> tuple[tuple[int | None, str, str], str]:
+    actor: tuple[int | None, str, str] = (None, "", "")
+    resource_name = ""
     try:
-        user = db.query(User).filter(User.username == username).first()
-        if not user:
-            return None, username, ""
-        return user.id, user.username, user.display_name
-    finally:
-        db.close()
-
-
-def _refresh_actor_snapshot(refresh_token: str) -> tuple[int | None, str, str]:
-    """Resolve the user represented by the HttpOnly refresh cookie for auditing."""
-    if not refresh_token:
-        return None, "", ""
-    try:
-        payload = decode_refresh_token(refresh_token)
-        user_id = int(payload.get("sub"))
-    except Exception:  # noqa: BLE001 - invalid refresh credentials must not break auditing.
-        return None, "", ""
-    db = SessionLocal()
-    try:
-        user = db.get(User, user_id)
-        if not user or not user.is_active:
-            return None, "", ""
-        return user.id, user.username, user.display_name
-    finally:
-        db.close()
+        with closing(SessionLocal()) as db:
+            if route.action == "auth.login":
+                if username:
+                    user = db.query(User).filter(User.username == username).first()
+                    actor = (user.id, user.username, user.display_name) if user else (None, username, "")
+            elif route.action == "auth.refresh":
+                if refresh_token:
+                    try:
+                        user_id = int(decode_refresh_token(refresh_token).get("sub"))
+                    except Exception:  # Invalid refresh credentials are handled by the route.
+                        user_id = None
+                    user = db.get(User, user_id) if user_id is not None else None
+                    if user and user.is_active:
+                        actor = (user.id, user.username, user.display_name)
+            else:
+                actor = _actor_snapshot(db, authorization)
+            resource_name = _target_snapshot(db, route)
+    except Exception:
+        logger.warning("operation_log_snapshot_failed action=%s", route.action, exc_info=True)
+    return actor, resource_name
 
 
 async def capture_request_context(
@@ -960,18 +947,10 @@ async def capture_request_context(
     details = _safe_request_details(request)
     # Pool checkout and synchronous SQL can wait. Let the event loop continue
     # running requests and dependency cleanup while these snapshots are read.
-    actor_user_id, actor_username, actor_display_name = await run_in_threadpool(
-        _actor_snapshot, request.headers.get("authorization", "")
+    (actor_user_id, actor_username, actor_display_name), resource_name = await run_in_threadpool(
+        _request_snapshots, route, request.headers.get("authorization", ""),
+        str(details.get("username", "")), request.cookies.get("refresh_token", ""),
     )
-    if route.action == "auth.login":
-        actor_user_id, actor_username, actor_display_name = await run_in_threadpool(
-            _login_actor_snapshot, str(details.get("username", ""))
-        )
-    elif route.action == "auth.refresh":
-        actor_user_id, actor_username, actor_display_name = await run_in_threadpool(
-            _refresh_actor_snapshot, request.cookies.get("refresh_token", "")
-        )
-    resource_name = await run_in_threadpool(_target_snapshot, route)
     if not resource_name:
         resource_name = _safe_text(
             details.get("title") or details.get("name") or details.get("display_name") or details.get("username")

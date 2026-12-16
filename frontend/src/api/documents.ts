@@ -1,4 +1,4 @@
-import { ApiError, api, apiEventStream } from './client'
+import { ApiError, LONG_REQUEST, api, apiEventStream } from './client'
 import type { DocumentDetail, DocumentShareRecord, DocumentShareVisitList, DocumentSummary, DocumentVersionDetail, DocumentVersionSummary, HtmlValidationReport, LayoutCaptureSession, VisibilitySettings, VisibilityTargets, WeChatArticleMetadata, WeChatDraftRecord, WeChatDraftTarget } from '../types'
 import { useAuthStore } from '../store/authStore'
 
@@ -196,7 +196,7 @@ export const documentsApi = {
   aiEditingStatus: () => api.get<{ active_document_ids: number[] }>('/documents/ai-editing-status'),
   visibilityTargets: () => api.get<VisibilityTargets>('/documents/visibility-targets'),
   create: (title: string, group_id: number | null = null) => api.post<DocumentDetail>('/documents', { title, group_id }),
-  get: (id: number) => api.get<DocumentDetail>(`/documents/${id}`),
+  get: (id: number, signal?: AbortSignal) => api.get<DocumentDetail>(`/documents/${id}`, { signal }),
   update: (id: number, payload: { title?: string; current_html?: string; group_id?: number | null; wechat_metadata?: WeChatArticleMetadata } & Partial<VisibilitySettings>) =>
     api.patch<DocumentDetail>(`/documents/${id}`, payload),
   patchContent: (id: number, payload: DocumentHtmlPatch) =>
@@ -214,7 +214,7 @@ export const documentsApi = {
   materializeTemplateImages: (documentId: number, templateId: number) =>
     api.post<DocumentImageLocalizationResult>(`/documents/${documentId}/templates/${templateId}/materialize-images`, {}),
   localizeExternalImages: (documentId: number) =>
-    api.post<DocumentImageLocalizationResult>(`/documents/${documentId}/images/localize-external`, {}),
+    api.post<DocumentImageLocalizationResult>(`/documents/${documentId}/images/localize-external`, {}, LONG_REQUEST),
   uploadWeChatCover: (id: number, file: File) => {
     const formData = new FormData()
     formData.append('file', file)
@@ -273,13 +273,13 @@ export const documentsApi = {
     }),
   getDirectImport: (importId: string) => api.get<DirectImportStatus>(`/documents/imports/${importId}`),
   completeDirectImport: (importId: string, payload: { html: string; title?: string; group_id?: number | null }) =>
-    api.post<DocumentDetail>(`/documents/imports/${importId}/complete`, payload),
+    api.post<DocumentDetail>(`/documents/imports/${importId}/complete`, payload, LONG_REQUEST),
   previewWebArticleImport: (url: string) =>
-    api.post<WebArticleImportPreview>('/documents/link-imports/preview', { url }),
+    api.post<WebArticleImportPreview>('/documents/link-imports/preview', { url }, LONG_REQUEST),
   createWebArticleCaptureSession: (url: string) =>
     api.post<LayoutCaptureSession>('/documents/link-imports/capture-sessions', { url }),
   completeWebArticleImport: (importId: string) =>
-    api.post<DocumentDetail>(`/documents/link-imports/${importId}/complete`, {}),
+    api.post<DocumentDetail>(`/documents/link-imports/${importId}/complete`, {}, LONG_REQUEST),
   cancelWebArticleImport: (importId: string) => api.delete<void>(`/documents/link-imports/${importId}`),
   sourceAccess: (id: number) => api.get<DocumentSourceAccess>(`/documents/${id}/source-access`),
   listVersions: (id: number) => api.get<DocumentVersionSummary[]>(`/documents/${id}/versions`),

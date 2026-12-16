@@ -78,6 +78,13 @@ def _storage_if_configured(db: Session) -> StorageConfig | None:
     return config
 
 
+def _release_storage_session(db: Session, storage: StorageConfig | None) -> StorageConfig | None:
+    if storage is not None:
+        db.expunge(storage)
+        db.close()
+    return storage
+
+
 def _local_object_url(object_key: str, user: User) -> str:
     token = create_scoped_token(
         str(user.id),
@@ -168,33 +175,35 @@ def list_storage_objects(
         storage = _storage_if_configured(db)
         if storage is None:
             return StorageObjectListResult(**local_uploads.list_managed_objects(prefix, marker, limit))
+        storage = _release_storage_session(db, storage)
         return StorageObjectListResult(**oss_client.list_objects(storage, prefix, marker, limit))
     except Exception as exc:  # noqa: BLE001
         raise _storage_error(exc) from exc
 
 
 @router.post("/objects/upload", response_model=StorageObjectRead)
-async def upload_storage_object(
+def upload_storage_object(
     file: UploadFile = File(...),
     prefix: str = "",
     db: Session = Depends(get_db),
 ) -> StorageObjectRead:
     if not file.filename:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请选择要上传的文件")
-    data = await file.read(MAX_MANAGED_UPLOAD_SIZE + 1)
+    data = file.file.read(MAX_MANAGED_UPLOAD_SIZE + 1)
     if len(data) > MAX_MANAGED_UPLOAD_SIZE:
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="单个文件不能超过 50 MB")
     try:
         storage = _storage_if_configured(db)
         if storage is None:
             return StorageObjectRead(**local_uploads.save_managed_object(data, file.filename, prefix))
+        storage = _release_storage_session(db, storage)
         return StorageObjectRead(
             **oss_client.upload_managed_file(storage, data, file.filename, file.content_type, prefix)
         )
     except Exception as exc:  # noqa: BLE001
         raise _storage_error(exc) from exc
     finally:
-        await file.close()
+        file.file.close()
 
 
 @router.get("/objects/{object_key:path}/preview", response_model=StorageObjectUrlResult)
@@ -231,6 +240,7 @@ def delete_storage_object(object_key: str, db: Session = Depends(get_db)) -> Non
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="只能删除文件")
             path.unlink(missing_ok=True)
             return
+        storage = _release_storage_session(db, storage)
         oss_client.delete_object(storage, object_key)
     except Exception as exc:  # noqa: BLE001
         raise _storage_error(exc) from exc
@@ -245,6 +255,7 @@ def test_storage(db: Session = Depends(get_db)) -> StorageTestResult:
         except (OSError, local_uploads.LocalUploadError) as exc:
             return StorageTestResult(success=False, message=f"本地存储不可用：{exc}")
         return StorageTestResult(success=True, message="本地存储可用：文件将保存在服务器磁盘")
+    config = _release_storage_session(db, config)
     success, message = oss_client.test_connection(config)
     return StorageTestResult(success=success, message=message)
 

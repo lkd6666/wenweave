@@ -337,11 +337,12 @@ def get_template_asset(asset_id: str, db: Session = Depends(get_db)) -> Response
     asset = db.get(TemplateImageAsset, asset_id)
     if asset is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="模板图片不存在")
+    content_type = asset.content_type
     try:
-        data = read_asset_bytes(db, asset)
+        data = read_asset_bytes(db, asset, release_db=True)
     except TemplateLibraryError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="模板图片不存在") from None
-    return Response(data, media_type=asset.content_type, headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "public, max-age=86400"})
+    return Response(data, media_type=content_type, headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "public, max-age=86400"})
 
 
 @router.post("/generations", response_model=TemplateGenerationRead, status_code=status.HTTP_202_ACCEPTED)

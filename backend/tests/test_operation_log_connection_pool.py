@@ -13,7 +13,7 @@ from starlette.requests import Request
 import app.models  # noqa: F401
 from app.core.security import create_access_token
 from app.db.base import Base
-from app.main import operation_audit
+from app.main import RequestAuditMiddleware
 from app.models.operation_log import OperationLog
 from app.models.user import User, UserRole
 from app.services.operation_logs import capture_request_context
@@ -69,25 +69,53 @@ class OperationLogConnectionPoolTests(unittest.TestCase):
     def test_failed_request_is_audited_after_pool_recovers(self):
         self.check_audit_write(fail=True)
 
+    def test_live_request_does_not_checkout_connection(self):
+        async def scenario():
+            holder = self.engine.connect()
+            request = self.request()
+            request.scope.update(method="GET", path="/api/health/live")
+
+            async def endpoint(scope, receive, send):
+                await JSONResponse({"status": "ok"})(scope, receive, send)
+
+            async def send(message):
+                pass
+
+            try:
+                with patch("app.services.operation_logs.SessionLocal", side_effect=AssertionError("checkout")) as factory:
+                    await RequestAuditMiddleware(endpoint)(request.scope, request.receive, send)
+                factory.assert_not_called()
+            finally:
+                holder.close()
+
+        asyncio.run(scenario())
+
     def check_audit_write(self, *, fail):
         async def scenario():
             holders, releases = [], []
 
-            async def endpoint(_request):
+            async def endpoint(scope, receive, send):
                 holder = self.engine.connect()
                 holders.append(holder)
                 releases.append(asyncio.get_running_loop().call_later(0.05, holder.close))
                 if fail:
                     raise ValueError("test failure")
-                return JSONResponse({"id": 1}, status_code=201)
+                await JSONResponse({"id": 1}, status_code=201)(scope, receive, send)
 
+            request = self.request()
+            responses = []
+
+            async def send(message):
+                responses.append(message)
+
+            audit = RequestAuditMiddleware(endpoint)
             try:
                 if fail:
                     with self.assertRaisesRegex(ValueError, "test failure"):
-                        await operation_audit(self.request(), endpoint)
+                        await audit(request.scope, request.receive, send)
                 else:
-                    response = await operation_audit(self.request(), endpoint)
-                    self.assertEqual(response.status_code, 201)
+                    await audit(request.scope, request.receive, send)
+                    self.assertEqual(responses[0]["status"], 201)
             finally:
                 for release in releases:
                     release.cancel()

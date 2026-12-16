@@ -500,7 +500,8 @@ async def invoke_with_accounting(
     source_id: str = "",
     **tracker_kwargs: Any,
 ) -> Any:
-    tracker = ModelCallTracker(
+    tracker = await asyncio.to_thread(
+        ModelCallTracker,
         model_id=model_id,
         user_id=user_id,
         source=source,
@@ -510,9 +511,9 @@ async def invoke_with_accounting(
     try:
         response = await awaitable
     except BaseException as exc:
-        tracker.fail(exc)
+        await asyncio.to_thread(tracker.fail, exc)
         raise
-    tracker.complete(response)
+    await asyncio.to_thread(tracker.complete, response)
     return response
 
 

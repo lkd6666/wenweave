@@ -11,8 +11,8 @@ import type {
 } from '../types'
 
 export const gzhThemesApi = {
-  list: (includeDrafts = false) => api.get<GzhThemeItem[]>(`/gzh-themes${includeDrafts ? '?include_drafts=true' : ''}`),
-  preview: (themeKey: string) => api.get<{ html: string }>(`/gzh-themes/${encodeURIComponent(themeKey)}/preview`),
+  list: (includeDrafts = false, signal?: AbortSignal) => api.get<GzhThemeItem[]>(`/gzh-themes${includeDrafts ? '?include_drafts=true' : ''}`, { signal }),
+  preview: (themeKey: string, signal?: AbortSignal) => api.get<{ html: string }>(`/gzh-themes/${encodeURIComponent(themeKey)}/preview`, { signal }),
   manifest: (themeKey: string) => api.get<GzhThemeManifest>(`/gzh-themes/${encodeURIComponent(themeKey)}/manifest`),
   createCustomTheme: (payload: GzhThemeCreatePayload) => api.post<GzhThemeItem>('/gzh-themes', payload),
   publishCustomTheme: (themeId: number) => api.post<GzhThemeItem>(`/gzh-themes/${themeId}/publish`, {}),

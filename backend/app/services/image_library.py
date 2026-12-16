@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from html import escape
 from html.parser import HTMLParser
 from threading import Lock
+from types import SimpleNamespace
 from time import monotonic
 from typing import Literal
 from uuid import uuid4
@@ -365,15 +366,35 @@ def _promote_temporary_library_asset_status(
     *,
     import_asset: DocumentImportAsset | None = None,
 ) -> Literal["promoted", "skipped", "failed"]:
-    """Copy a direct-import object into durable image storage exactly once."""
     if not _is_temporary_import_key(asset.object_key):
         return "skipped"
-    if document is not None:
+
+    asset_id = asset.id
+    document_id = document.id if document is not None else None
+    old_key = asset.object_key
+    old_url = asset.url
+    asset_name = asset.name or "image"
+    asset_storage_mode = asset.storage_mode
+    import_asset_id = import_asset.id if import_asset is not None else None
+    storage_snapshot = None if storage is None else SimpleNamespace(**{
+        name: getattr(storage, name)
+        for name in (
+            "endpoint", "bucket", "access_key_id", "access_key_secret_encrypted",
+            "provider", "region_or_zone", "upload_endpoint", "custom_domain",
+        )
+    })
+    if document_id is not None:
         from app.models.agent_run import AgentRun, AgentRunStatus
 
-        document = db.query(Document).filter(Document.id == document.id).populate_existing().with_for_update().first()
-        if document is not None and db.query(AgentRun.id).filter(
-            AgentRun.document_id == document.id,
+        db.flush()
+        locked_document = (
+            db.query(Document).filter(Document.id == document_id)
+            .populate_existing().with_for_update().first()
+        )
+        if locked_document is None:
+            document_id = None
+        elif db.query(AgentRun.id).filter(
+            AgentRun.document_id == document_id,
             AgentRun.status.in_([
                 AgentRunStatus.PENDING,
                 AgentRunStatus.RUNNING,
@@ -382,25 +403,73 @@ def _promote_temporary_library_asset_status(
             ]),
         ).with_for_update().first() is not None:
             return "skipped"
-    if asset.storage_mode == "oss":
-        if storage is None:
+        else:
+            import_asset_id = import_asset_id or db.query(DocumentImportAsset.id).filter(
+                DocumentImportAsset.object_key == old_key
+            ).scalar()
+            db.commit()
+    else:
+        db.flush()
+        db.commit()
+    if asset_storage_mode == "oss":
+        if storage_snapshot is None:
             return "failed"
         try:
-            data = oss_client.get_object_bytes(storage, asset.object_key)
+            data = oss_client.get_object_bytes(storage_snapshot, old_key)
         except Exception:
             return "failed"
     else:
         try:
-            data = local_uploads.local_path(asset.object_key).read_bytes()
+            data = local_uploads.local_path(old_key).read_bytes()
         except (OSError, local_uploads.LocalUploadError):
             return "failed"
+
     try:
         image = local_uploads.inspect_image(data)
-        stored = store_tracked_document_image(db, data, asset.name or "image")
+        stored = store_tracked_document_image(
+            db, data, asset_name, storage_config=storage_snapshot,
+        )
     except (local_uploads.LocalUploadError, OSError, ValueError):
         return "failed"
-    old_key = asset.object_key
-    old_url = asset.url
+
+    document = None
+    if document_id is not None:
+        document = (
+            db.query(Document).filter(Document.id == document_id)
+            .populate_existing().with_for_update().first()
+        )
+        active_run = db.query(AgentRun.id).filter(
+            AgentRun.document_id == document_id,
+            AgentRun.status.in_([
+                AgentRunStatus.PENDING,
+                AgentRunStatus.RUNNING,
+                AgentRunStatus.WAITING_FOR_INPUT,
+                AgentRunStatus.CANCELLING,
+            ]),
+        ).with_for_update().first() if document is not None else None
+        if document is None or active_run is not None:
+            db.rollback()
+            try:
+                if stored.storage_mode == "local":
+                    local_uploads.delete(stored.object_key)
+                elif storage_snapshot is not None:
+                    oss_client.delete_object(storage_snapshot, stored.object_key)
+            except Exception:
+                pass
+            return "skipped"
+
+    asset = db.get(ImageLibraryAsset, asset_id, with_for_update=True)
+    if asset is None or asset.object_key != old_key:
+        db.rollback()
+        try:
+            if stored.storage_mode == "local":
+                local_uploads.delete(stored.object_key)
+            elif storage_snapshot is not None:
+                oss_client.delete_object(storage_snapshot, stored.object_key)
+        except Exception:
+            pass
+        return "skipped"
+
     asset.object_key = stored.object_key
     asset.storage_mode = stored.storage_mode
     asset.url = stored.url
@@ -408,31 +477,18 @@ def _promote_temporary_library_asset_status(
     asset.size = len(data)
     asset.width = image.width
     asset.height = image.height
-    resolved_import_asset = import_asset or (
-        db.query(DocumentImportAsset).filter(DocumentImportAsset.object_key == old_key).first()
-    )
+    resolved_import_asset = db.get(DocumentImportAsset, import_asset_id) if import_asset_id else None
     _replace_document_import_image(
-        db,
-        document,
-        old_key,
-        old_url,
-        stored,
-        storage,
+        db, document, old_key, old_url, stored, storage_snapshot,
         import_asset=resolved_import_asset,
     )
     if resolved_import_asset is not None and stored.object_key != old_key:
-        conflict = (
-            db.query(DocumentImportAsset.id)
-            .filter(
-                DocumentImportAsset.object_key == stored.object_key,
-                DocumentImportAsset.id != resolved_import_asset.id,
-            )
-            .first()
-        )
+        conflict = db.query(DocumentImportAsset.id).filter(
+            DocumentImportAsset.object_key == stored.object_key,
+            DocumentImportAsset.id != resolved_import_asset.id,
+        ).first()
         if conflict is None:
             resolved_import_asset.object_key = stored.object_key
-    # The caller commits the metadata update. The old direct-import object is
-    # intentionally left for the import cleanup path/lifecycle to remove.
     return "promoted"
 
 
@@ -451,6 +507,7 @@ def backfill_generated_assets(db: Session) -> int:
         .join(ImageGeneration, ImageGeneration.id == GeneratedImageAsset.generation_id)
         .outerjoin(ImageLibraryAsset, ImageLibraryAsset.generated_asset_id == GeneratedImageAsset.id)
         .filter(ImageLibraryAsset.id.is_(None))
+        .limit(100)
         .all()
     )
     for generated, generation in rows:
@@ -486,19 +543,25 @@ def backfill_imported_assets(
 ) -> int:
     """Register images from completed PDF/Word imports made before gallery sync."""
     storage = db.query(StorageConfig).first()
+    now = monotonic()
+    if failed_retry_after is not None:
+        for object_key, retry_at in list(failed_retry_after.items()):
+            if retry_at <= now:
+                failed_retry_after.pop(object_key, None)
+    active_backoffs = list(failed_retry_after or {})
     promoted = 0
+    temporary_query = db.query(ImageLibraryAsset.id).filter(
+        ImageLibraryAsset.deleted_at.is_(None),
+        ImageLibraryAsset.object_key.startswith("local/direct-imports/")
+        | ImageLibraryAsset.object_key.startswith(_OSS_IMPORT_PREFIX),
+    )
+    if active_backoffs:
+        temporary_query = temporary_query.filter(~ImageLibraryAsset.object_key.in_(active_backoffs))
     temporary_asset_ids = [
         asset_id
-        for (asset_id,) in (
-            db.query(ImageLibraryAsset.id)
-            .filter(
-                ImageLibraryAsset.deleted_at.is_(None),
-                ImageLibraryAsset.object_key.startswith("local/direct-imports/")
-                | ImageLibraryAsset.object_key.startswith(_OSS_IMPORT_PREFIX),
-            )
-            .order_by(ImageLibraryAsset.document_id.asc(), ImageLibraryAsset.id.asc())
-            .all()
-        )
+        for (asset_id,) in temporary_query.order_by(
+            ImageLibraryAsset.document_id.asc(), ImageLibraryAsset.id.asc()
+        ).limit(100).all()
     ]
     for asset_id in temporary_asset_ids:
         if should_stop is not None and should_stop():
@@ -532,7 +595,7 @@ def backfill_imported_assets(
     if should_stop is not None and should_stop():
         return promoted
 
-    pending_import_rows = (
+    pending_import_query = (
         db.query(DocumentImportAsset.id, DocumentImport.document_id, DocumentImportAsset.object_key)
         .join(DocumentImport, DocumentImport.id == DocumentImportAsset.import_id)
         .join(Document, Document.id == DocumentImport.document_id)
@@ -543,8 +606,10 @@ def backfill_imported_assets(
             ImageLibraryAsset.id.is_(None),
         )
         .order_by(DocumentImport.document_id.asc(), DocumentImportAsset.id.asc())
-        .all()
     )
+    if active_backoffs:
+        pending_import_query = pending_import_query.filter(~DocumentImportAsset.object_key.in_(active_backoffs))
+    pending_import_rows = pending_import_query.limit(100).all()
     # Promotions are committed per item so an interrupted startup or single OSS
     # failure never rolls back earlier durable copies.
     created = 0

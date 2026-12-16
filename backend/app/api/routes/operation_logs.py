@@ -24,7 +24,7 @@ from app.schemas.operation_log import (
 from app.services.operation_logs import (
     diagnose_client_ip,
     get_client_ip_settings_row,
-    invalidate_client_ip_settings_cache,
+    refresh_client_ip_policy,
     parse_trusted_client_ip_headers,
     parse_trusted_proxy_cidrs,
 )
@@ -219,14 +219,14 @@ def update_client_ip_settings(
     row.updated_by_id = admin.id
     db.commit()
     db.refresh(row)
-    invalidate_client_ip_settings_cache()
-    return _ip_settings_read(row)
+    result = _ip_settings_read(row)
+    refresh_client_ip_policy(force=True)
+    return result
 
 
 @router.get("/ip-diagnostics", response_model=ClientIpDiagnosticsRead, dependencies=[Depends(require_admin)])
 def get_client_ip_diagnostics(request: Request) -> ClientIpDiagnosticsRead:
-    invalidate_client_ip_settings_cache()
-    return ClientIpDiagnosticsRead(**diagnose_client_ip(request))
+    return ClientIpDiagnosticsRead(**diagnose_client_ip(request, cached_only=True))
 
 
 @router.get("/{log_id}", response_model=OperationLogRead, dependencies=[Depends(require_admin)])

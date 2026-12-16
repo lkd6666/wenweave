@@ -25,6 +25,8 @@ class OperationLog(Base):
 
     __tablename__ = "operation_logs"
     __table_args__ = (
+        Index("ix_operation_logs_status_created", "status", "created_at"),
+        Index("ix_operation_logs_resource_type_created", "resource_type", "created_at"),
         Index("ix_operation_logs_created_status", "created_at", "status"),
         Index("ix_operation_logs_actor_created", "actor_user_id", "created_at"),
         Index("ix_operation_logs_action_created", "action", "created_at"),
@@ -39,22 +41,21 @@ class OperationLog(Base):
     )
     actor_username: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     actor_display_name: Mapped[str] = mapped_column(String(64), nullable=False, default="")
-    action: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    action: Mapped[str] = mapped_column(String(128), nullable=False)
     resource_type: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     resource_id: Mapped[str] = mapped_column(String(128), nullable=False, default="")
     resource_name: Mapped[str] = mapped_column(String(256), nullable=False, default="")
-    document_id: Mapped[int | None] = mapped_column(ID_TYPE, nullable=True, index=True)
+    document_id: Mapped[int | None] = mapped_column(ID_TYPE, nullable=True)
     session_id: Mapped[int | None] = mapped_column(ID_TYPE, nullable=True, index=True)
     status: Mapped[OperationLogStatus] = mapped_column(
         Enum(OperationLogStatus, values_callable=lambda cls: [item.value for item in cls]),
         nullable=False,
         default=OperationLogStatus.SUCCEEDED,
-        index=True,
     )
     summary: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
     error_summary: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
     details_json: Mapped[str] = mapped_column(LONG_TEXT, nullable=False, default="{}")
     request_id: Mapped[str] = mapped_column(String(128), nullable=False, default="")
-    client_ip: Mapped[str] = mapped_column(String(45), nullable=False, default="", index=True)
+    client_ip: Mapped[str] = mapped_column(String(45), nullable=False, default="")
     user_agent: Mapped[str] = mapped_column(String(512), nullable=False, default="")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

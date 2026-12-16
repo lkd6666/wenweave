@@ -195,7 +195,7 @@ class RetryClassifierTests(unittest.TestCase):
             provider_id=1,
             model_name="claude-opus-5",
             display_name="Claude Opus 5",
-            max_output_tokens=2048,
+            max_output_tokens=8192,
             thinking_config={"enabled": {"thinking": {"type": "enabled", "budget_tokens": 4096}}},
         )
         sentinel = object()

@@ -129,7 +129,7 @@ describe('authenticated upload progress', () => {
     expect(onProgress).toHaveBeenCalledWith({ loaded: 0, total: 0 })
     retry.respond(201, { id: 'saved' })
     await expect(pending).resolves.toEqual({ id: 'saved' })
-    expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/api/auth/refresh', { method: 'POST', credentials: 'same-origin' })
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/api/auth/refresh', expect.objectContaining({ method: 'POST', credentials: 'same-origin' }))
   })
 
   it('preserves server upload errors and supports cancellation without hanging', async () => {

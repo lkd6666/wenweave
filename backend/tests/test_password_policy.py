@@ -1,6 +1,7 @@
 import unittest
+from unittest.mock import patch
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from fastapi import HTTPException
 
@@ -89,10 +90,14 @@ class PasswordPolicyTests(unittest.TestCase):
 
     def test_forced_user_is_rejected_from_business_dependencies(self) -> None:
         user = SimpleNamespace(id=1, password_change_required=True, is_active=True)
-        db = SimpleNamespace(get=lambda _model, _user_id: user)
+        db = MagicMock()
+        db.__enter__.return_value = db
+        db.__exit__.return_value = False
+        db.get.return_value = user
 
         with self.assertRaises(HTTPException) as error:
-            get_current_user(token=create_access_token("1"), db=db)
+            with patch("app.api.deps.SessionLocal", return_value=db):
+                get_current_user(token=create_access_token("1"))
 
         self.assertEqual(error.exception.status_code, 403)
         self.assertIn("先修改密码", str(error.exception.detail))

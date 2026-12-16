@@ -113,12 +113,15 @@ async def admin_cancel_agent_run(run_id: str, db: Session = Depends(get_db)) -> 
         agent_run_manager,
     )
 
+    document_id = db.query(AgentRun.document_id).filter(AgentRun.id == run_id).scalar()
+    if document_id is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="执行记录不存在")
+    document = db.get(Document, document_id, with_for_update=True)
     run = db.query(AgentRun).filter(AgentRun.id == run_id).with_for_update().one_or_none()
     if run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="执行记录不存在")
     if run.status in {AgentRunStatus.COMPLETED, AgentRunStatus.CANCELLED, AgentRunStatus.FAILED}:
         return {"run_id": run.id, "status": run.status.value}
-    document = db.get(Document, run.document_id)
     if run.status == AgentRunStatus.WAITING_FOR_INPUT and document is not None:
         finished = await _finish_waiting_user_question(db, run, document)
         return {"run_id": finished.id, "status": finished.status.value}

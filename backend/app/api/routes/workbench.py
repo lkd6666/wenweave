@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import desc, or_
+from sqlalchemy import desc, func, or_, select, union_all
 from sqlalchemy.orm import Query as SqlAlchemyQuery
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, defer, selectinload
 
 from app.api.deps import get_current_user
 from app.api.routes.documents import _set_ai_editing_statuses
@@ -31,6 +31,7 @@ MAX_DOCUMENT_PAGE_SIZE = 100
 
 def _document_options(query: SqlAlchemyQuery) -> SqlAlchemyQuery:
     return query.options(
+        defer(Document.current_html),
         selectinload(Document.created_by),
         selectinload(Document.last_modified_by),
         selectinload(Document.allowed_users),
@@ -39,7 +40,7 @@ def _document_options(query: SqlAlchemyQuery) -> SqlAlchemyQuery:
 
 
 def _document_page(query: SqlAlchemyQuery, db: Session, page: int, page_size: int) -> DocumentPageRead:
-    total = query.order_by(None).count()
+    total = query.with_entities(func.count(Document.id)).scalar()
     documents = (
         _document_options(query)
         .order_by(desc(Document.updated_at), Document.id.desc())
@@ -75,7 +76,7 @@ def list_workbench_groups(
     db: Session = Depends(get_db),
 ) -> WorkbenchGroupedRead:
     groups_query = accessible_document_groups_query(db.query(DocumentGroup), current_user)
-    group_total = groups_query.order_by(None).count()
+    group_total = groups_query.with_entities(func.count(DocumentGroup.id)).scalar()
     groups = (
         groups_query.options(
             selectinload(DocumentGroup.owner),
@@ -89,30 +90,43 @@ def list_workbench_groups(
         .all()
     )
 
-    items = []
-    for group in groups:
-        documents = _document_page(
-            _accessible_documents(db, current_user).filter(Document.group_id == group.id),
-            db,
-            1,
-            document_page_size,
+    group_ids = [group.id for group in groups]
+    visible = _accessible_documents(db, current_user)
+    totals = dict(visible.with_entities(Document.group_id, func.count(Document.id))
+                  .filter(or_(Document.group_id.in_(group_ids), Document.group_id.is_(None)))
+                  .group_by(Document.group_id).all())
+    # Bounded branches keep only the first page of IDs per group on MySQL 5.7 and SQLite.
+    selections = []
+    for group_id in [*group_ids, None]:
+        top = (visible.with_entities(Document.id)
+               .filter(Document.group_id == group_id)
+               .order_by(Document.updated_at.desc(), Document.id.desc())
+               .limit(document_page_size).subquery())
+        selections.append(select(top.c.id))
+    selected = union_all(*selections).subquery()
+    documents = (_document_options(db.query(Document)).join(selected, selected.c.id == Document.id)
+                 .order_by(Document.updated_at.desc(), Document.id.desc()).all())
+    by_group: dict[int | None, list[Document]] = {}
+    for document in _set_ai_editing_statuses(db, documents):
+        by_group.setdefault(document.group_id, []).append(document)
+
+    def preview(group_id: int | None) -> DocumentPageRead:
+        return DocumentPageRead(
+            items=by_group.get(group_id, []), total=totals.get(group_id, 0),
+            page=1, page_size=document_page_size,
         )
-        items.append(
-            WorkbenchGroupItemRead(
-                group=DocumentGroupRead.model_validate(group),
-                document_total=documents.total,
-                documents=documents,
-            )
+
+    items = [
+        WorkbenchGroupItemRead(
+            group=DocumentGroupRead.model_validate(group),
+            document_total=totals.get(group.id, 0),
+            documents=preview(group.id),
         )
-    ungrouped = _document_page(
-        _accessible_documents(db, current_user).filter(Document.group_id.is_(None)),
-        db,
-        1,
-        document_page_size,
-    )
+        for group in groups
+    ]
     return WorkbenchGroupedRead(
         groups=WorkbenchGroupPageRead(items=items, total=group_total, page=page, page_size=page_size),
-        ungrouped=ungrouped,
+        ungrouped=preview(None),
     )
 
 
@@ -152,7 +166,7 @@ def list_workbench_documents(
         pattern = f"%{keyword}%"
         documents_query = documents_query.filter(or_(Document.title.ilike(pattern), DocumentGroup.name.ilike(pattern)))
 
-    total = documents_query.order_by(None).count()
+    total = documents_query.with_entities(func.count(Document.id)).scalar()
     rows = (
         _document_options(documents_query)
         .add_columns(DocumentGroup.name.label("group_name"))

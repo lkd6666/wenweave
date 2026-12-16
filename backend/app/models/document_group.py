@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import List
 
-from sqlalchemy import DateTime, Enum, ForeignKey, String, UniqueConstraint, func
+from sqlalchemy import DateTime, Enum, ForeignKey, String, UniqueConstraint, func, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -18,6 +18,7 @@ from app.models.document_visibility import (
 class DocumentGroup(Base):
     __tablename__ = "document_groups"
     __table_args__ = (
+        Index("ix_document_groups_updated_id", "updated_at", "id"),
         UniqueConstraint("owner_id", "name", name="uq_document_groups_owner_name"),
         {
             "mysql_engine": "InnoDB",

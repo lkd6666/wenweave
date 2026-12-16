@@ -5,8 +5,8 @@ import json
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, String, func
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, String, and_, func, Index
+from sqlalchemy.orm import Mapped, mapped_column, query_expression, relationship
 
 from app.db.base import Base
 from app.db.types import ID_TYPE, LONG_TEXT
@@ -26,6 +26,9 @@ class MessageRole(str, enum.Enum):
 
 class ChatMessage(Base):
     __tablename__ = "chat_messages"
+    __table_args__ = (
+        Index("ix_chat_messages_session_visible_id", "session_id", "is_superseded", "id"),
+    )
 
     id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
     document_id: Mapped[int] = mapped_column(
@@ -73,6 +76,11 @@ class ChatMessage(Base):
     text_attachments: Mapped[list["ChatTextAttachment"]] = relationship(
         "ChatTextAttachment", back_populates="message", cascade="all, delete-orphan", order_by="ChatTextAttachment.created_at"
     )
+    projected_can_revert: Mapped[bool | None] = query_expression()
+
+    @classmethod
+    def can_revert_expression(cls):
+        return and_(cls.html_before.is_not(None), cls.html_after.is_not(None), cls.is_superseded.is_(False))
 
     @property
     def tool_calls(self) -> list[dict[str, Any]]:
@@ -125,4 +133,6 @@ class ChatMessage(Base):
 
     @property
     def can_revert(self) -> bool:
+        if self.projected_can_revert is not None:
+            return self.projected_can_revert
         return bool(self.html_before is not None and self.html_after is not None and not self.is_superseded)

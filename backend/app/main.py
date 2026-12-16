@@ -6,6 +6,7 @@ import os
 import signal
 import sys
 import threading
+from collections import deque
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 import app.models  # noqa: F401  确保所有模型被注册到 Base.metadata，创建表时不会遗漏
@@ -60,13 +62,13 @@ from app.services.image_generation import cleanup_unused_assets, recover_pending
 from app.services.operation_logs import (
     capture_request_context,
     persist_request_audit,
+    refresh_client_ip_policy,
     request_metadata,
     reset_operation_request_metadata,
     reset_operation_request_id,
     set_operation_request_metadata,
     set_operation_request_id,
     with_request_audit_actor,
-    with_request_id,
 )
 from app.services.runtime_diagnostics import log_process_memory, read_process_memory
 from app.services.wechat_compliance import close_official_compliance_engine
@@ -401,6 +403,7 @@ async def lifespan(app: FastAPI):
             seed_default_admin(db)
         finally:
             db.close()
+    await asyncio.to_thread(refresh_client_ip_policy, force=True)
     # Waiting questions are durable but their lightweight local timers are
     # process-local. Recreate them after startup without consuming an Agent
     # execution slot.
@@ -453,12 +456,18 @@ async def lifespan(app: FastAPI):
                 break
             await asyncio.to_thread(_recover_expired_agent_runs)
 
+    async def client_ip_policy_loop() -> None:
+        while True:
+            await asyncio.sleep(10)
+            await asyncio.to_thread(refresh_client_ip_policy)
+
     logger.warning("startup_complete elapsed_seconds=%.3f", perf_counter() - startup_started)
     tokenizer_task = asyncio.create_task(tokenizer_warmup())
     cleanup_task = asyncio.create_task(cleanup_loop())
     backfill_task = asyncio.create_task(backfill_loop())
     recovery_task = asyncio.create_task(lease_recovery_loop())
-    background_tasks = (tokenizer_task, cleanup_task, backfill_task, recovery_task)
+    ip_policy_task = asyncio.create_task(client_ip_policy_loop())
+    background_tasks = (tokenizer_task, cleanup_task, backfill_task, recovery_task, ip_policy_task)
     try:
         yield
     finally:
@@ -597,51 +606,59 @@ class RequestBoundaryMiddleware:
             await JSONResponse({"detail": exc.detail}, status_code=exc.status_code)(scope, receive, send)
 
 
-@app.middleware("http")
-async def request_correlation(request: Request, call_next):
-    candidate = request.headers.get("x-request-id", "").strip()
-    existing = str(getattr(request.state, "request_id", "")).strip()
-    request_id = existing if 0 < len(existing) <= 128 and existing.isprintable() else (
-        candidate if 0 < len(candidate) <= 128 and candidate.isprintable() else str(uuid4())
-    )
-    request.state.request_id = request_id
-    try:
-        response = await call_next(request)
-    except Exception:
-        logger.exception("request_failed request_id=%s method=%s path=%s", request_id, request.method, request.url.path)
-        raise
-    response.headers["X-Request-ID"] = request_id
-    return response
+class RequestAuditMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
 
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not scope["path"].startswith(("/api/", "/share/")):
+            await self.app(scope, receive, send)
+            return
 
-@app.middleware("http")
-async def operation_audit(request: Request, call_next):
-    """Persist concise business-operation records without retaining request bodies."""
-    candidate = request.headers.get("x-request-id", "").strip()
-    request_id = candidate if 0 < len(candidate) <= 128 and candidate.isprintable() else str(uuid4())
-    request.state.request_id = request_id
-    request_token = set_operation_request_id(request_id)
-    metadata_token = set_operation_request_metadata(request_metadata(request))
-    try:
-        context = await capture_request_context(request)
-        if context is None:
-            return await call_next(request)
+        captured: deque[Message] = deque()
+
+        async def capture_receive() -> Message:
+            message = await receive()
+            captured.append(message)
+            return message
+
+        async def replay_receive() -> Message:
+            return captured.popleft() if captured else await receive()
+
+        request = Request(scope, capture_receive)
+        candidate = request.headers.get("x-request-id", "").strip()
+        request_id = candidate if 0 < len(candidate) <= 128 and candidate.isprintable() else str(uuid4())
+        request.state.request_id = request_id
+        request_token = set_operation_request_id(request_id)
+        metadata = request_metadata(request)
+        metadata_token = set_operation_request_metadata(metadata)
+        response_status = 500
+
+        async def send_with_request_id(message: Message) -> None:
+            nonlocal response_status
+            if message["type"] == "http.response.start":
+                response_status = message["status"]
+                MutableHeaders(scope=message)["X-Request-ID"] = request_id
+            await send(message)
+
         try:
-            response = await call_next(request)
-        except Exception:
-            context = with_request_audit_actor(context, request)
-            context = with_request_id(context, str(getattr(request.state, "request_id", "")))
-            await run_in_threadpool(persist_request_audit, context, 500, exception=True)
-            raise
-        context = with_request_audit_actor(context, request)
-        context = with_request_id(context, str(getattr(request.state, "request_id", "")))
-        if not context.route.deferred_terminal or response.status_code >= 400:
-            await run_in_threadpool(persist_request_audit, context, response.status_code)
-        return response
-    finally:
-        reset_operation_request_metadata(metadata_token)
-        reset_operation_request_id(request_token)
+            context = await capture_request_context(request, metadata)
+            try:
+                await self.app(scope, replay_receive, send_with_request_id)
+            except Exception:
+                logger.exception("request_failed request_id=%s method=%s path=%s", request_id, request.method, request.url.path)
+                if context is not None:
+                    audit = with_request_audit_actor(context, request)
+                    await run_in_threadpool(persist_request_audit, audit, 500, exception=True)
+                raise
+            if context is not None and (not context.route.deferred_terminal or response_status >= 400):
+                audit = with_request_audit_actor(context, request)
+                await run_in_threadpool(persist_request_audit, audit, response_status)
+        finally:
+            reset_operation_request_metadata(metadata_token)
+            reset_operation_request_id(request_token)
 
+app.add_middleware(RequestAuditMiddleware)
 app.add_middleware(RequestBoundaryMiddleware)
 app.add_middleware(
     CORSMiddleware,
@@ -655,7 +672,7 @@ app.include_router(api_router)
 
 
 @app.get("/api/health/live")
-def health_live():
+async def health_live():
     return {"status": "ok", "app": settings.APP_NAME}
 
 

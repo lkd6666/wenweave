@@ -216,12 +216,12 @@ async def retry_async(operation: Callable, *, policy: RetryPolicy | None = None,
         if attempt > 1:
             await publish_retry(retry_event(operation_id=operation_id, scope=scope, phase="attempting",
                 attempt=attempt, policy=policy, reason=reason, **(metadata or {})), sink)
-        tracker = tracker_factory() if tracker_factory else None
+        tracker = await asyncio.to_thread(tracker_factory) if tracker_factory else None
         invalid = False
         try:
             response = await operation()
             if tracker:
-                tracker.complete(response)
+                await asyncio.to_thread(tracker.complete, response)
             try:
                 result = validate(response) if validate else response
             except Exception:
@@ -229,7 +229,7 @@ async def retry_async(operation: Callable, *, policy: RetryPolicy | None = None,
                 raise
         except BaseException as exc:
             if tracker:
-                tracker.fail(exc)
+                await asyncio.to_thread(tracker.fail, exc)
             if not isinstance(exc, Exception):
                 raise
             reason = "invalid_summary" if invalid else failure_reason(exc)

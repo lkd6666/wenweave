@@ -14,6 +14,9 @@ from app.models.storage_config import StorageConfig
 from app.services import local_uploads, oss_client
 
 
+_STORAGE_LOOKUP = object()
+
+
 MAX_DOCUMENT_IMAGE_BYTES = 10 * 1024 * 1024
 
 
@@ -50,16 +53,25 @@ def _storage_if_configured(db: Session) -> StorageConfig | None:
     return storage
 
 
-def store_document_image(db: Session, data: bytes, filename: str = "image", *, document_id: int | None = None) -> str:
+def store_document_image(
+    db: Session,
+    data: bytes,
+    filename: str = "image",
+    *,
+    document_id: int | None = None,
+    storage_config: StorageConfig | None | object = _STORAGE_LOOKUP,
+) -> str:
     if document_id is not None:
-        return store_tracked_document_image(db, data, filename, document_id=document_id).url
+        return store_tracked_document_image(
+            db, data, filename, document_id=document_id, storage_config=storage_config,
+        ).url
     """Validate and persist image bytes using the configured durable backend."""
     if len(data) > MAX_DOCUMENT_IMAGE_BYTES:
         raise DocumentImageStorageError("图片不能超过 10MB")
     try:
         image = local_uploads.inspect_image(data)
         object_name = f"{filename.rsplit('.', 1)[0] or 'image'}.{image.extension}"
-        storage = _storage_if_configured(db)
+        storage = _storage_if_configured(db) if storage_config is _STORAGE_LOOKUP else storage_config
         if storage is not None:
             return oss_client.upload_bytes(storage, data, object_name, image.content_type)
         key = local_uploads.manual_image_key(image.extension)
@@ -70,14 +82,15 @@ def store_document_image(db: Session, data: bytes, filename: str = "image", *, d
 
 
 def store_tracked_document_image(
-    db: Session, data: bytes, filename: str = "image", *, document_id: int | None = None
+    db: Session, data: bytes, filename: str = "image", *, document_id: int | None = None,
+    storage_config: StorageConfig | None | object = _STORAGE_LOOKUP,
 ) -> StoredDocumentImage:
     """Persist one article image and retain enough metadata for compensation."""
     if len(data) > MAX_DOCUMENT_IMAGE_BYTES:
         raise DocumentImageStorageError("图片不能超过 10MB")
     try:
         image = local_uploads.inspect_image(data)
-        storage = _storage_if_configured(db)
+        storage = _storage_if_configured(db) if storage_config is _STORAGE_LOOKUP else storage_config
         if storage is None:
             object_key = local_uploads.manual_image_key(image.extension)
             local_uploads.save_bytes(object_key, data, lambda path: local_uploads.validate_image(path, image.content_type))
@@ -99,13 +112,18 @@ def store_tracked_document_image(
         raise DocumentImageStorageError(str(exc)) from exc
 
 
-def delete_tracked_document_image(db: Session, image: StoredDocumentImage) -> None:
+def delete_tracked_document_image(
+    db: Session,
+    image: StoredDocumentImage,
+    *,
+    storage_config: StorageConfig | None | object = _STORAGE_LOOKUP,
+) -> None:
     """Best-effort cleanup for an image whose parent HTML update did not complete."""
     try:
         if image.storage_mode == "local":
             local_uploads.delete(image.object_key)
             return
-        storage = _storage_if_configured(db)
+        storage = _storage_if_configured(db) if storage_config is _STORAGE_LOOKUP else storage_config
         if storage is not None:
             oss_client.delete_object(storage, image.object_key)
     except Exception:

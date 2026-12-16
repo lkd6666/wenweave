@@ -134,7 +134,7 @@ curl http://127.0.0.1:8001/api/health/ready
 ## 5. 配置 Nginx 和 HTTPS
 
 1. 在宝塔“网站”中新建 `example.com` 站点，根目录保持 `/www/wwwroot/yibanpaiban`。
-2. 将 `deploy/baota-nginx.conf.example` 的 `server` 配置合并到站点 Nginx 配置，替换域名和目录中的示例值。
+2. 将 `deploy/baota-nginx.conf.example` 的 `upstream` 放在 Nginx 的 `http` 作用域，并将示例中的 location 合并到站点 TLS server。替换域名、项目目录和后端监听端口，按示例注释启用 HTTP/2，执行 `nginx -t` 后再重载。
 3. 保存后在宝塔执行 Nginx 配置检查并重载 Nginx。
 4. 在“SSL”页申请并强制启用 HTTPS；外网防火墙只放行 80 和 443。
 5. 打开 `https://example.com/api/health/ready`，再访问首页并完成管理员首次登录。

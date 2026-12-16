@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_admin
@@ -18,7 +21,7 @@ MAX_FAVICON_BYTES = 512 * 1024
 BRANDING_ID = 1
 
 
-def _branding_payload(branding: AppBranding | None) -> dict:
+def _branding_payload(branding: AppBranding | None, *, assets: tuple[bool, bool] | None = None) -> dict:
     if branding is None:
         return {
             "system_name": get_settings().APP_NAME,
@@ -28,12 +31,13 @@ def _branding_payload(branding: AppBranding | None) -> dict:
             "favicon_content_type": "",
             "updated_at": None,
         }
+    has_logo, has_favicon = assets if assets is not None else (bool(branding.logo_data), bool(branding.favicon_data))
     return {
         "system_name": branding.system_name,
-        "logo_url": "/api/branding/assets/logo" if branding.logo_data else None,
-        "logo_content_type": branding.logo_content_type if branding.logo_data else "",
-        "favicon_url": "/api/branding/assets/favicon" if branding.favicon_data else None,
-        "favicon_content_type": branding.favicon_content_type if branding.favicon_data else "",
+        "logo_url": "/api/branding/assets/logo" if has_logo else None,
+        "logo_content_type": branding.logo_content_type if has_logo else "",
+        "favicon_url": "/api/branding/assets/favicon" if has_favicon else None,
+        "favicon_content_type": branding.favicon_content_type if has_favicon else "",
         "updated_at": branding.updated_at,
     }
 
@@ -77,7 +81,19 @@ async def _read_image(file: UploadFile, maximum_size: int) -> tuple[bytes, str]:
 
 @router.get("", response_model=AppBrandingRead)
 def get_branding(db: Session = Depends(get_db)) -> dict:
-    return _branding_payload(db.get(AppBranding, BRANDING_ID))
+    row = db.query(
+        AppBranding.system_name, AppBranding.logo_content_type, AppBranding.favicon_content_type,
+        AppBranding.updated_at, func.length(AppBranding.logo_data) > 0, func.length(AppBranding.favicon_data) > 0,
+    ).filter(AppBranding.id == BRANDING_ID).one_or_none()
+    if row is None:
+        return _branding_payload(None)
+    branding = SimpleNamespace(
+        system_name=row.system_name,
+        logo_content_type=row.logo_content_type,
+        favicon_content_type=row.favicon_content_type,
+        updated_at=row.updated_at,
+    )
+    return _branding_payload(branding, assets=(bool(row[4]), bool(row[5])))
 
 
 @router.get("/assets/{kind}")

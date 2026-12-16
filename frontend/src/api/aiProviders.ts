@@ -1,4 +1,4 @@
-import { api } from './client'
+import { LONG_REQUEST, api } from './client'
 import type {
   AIImageModelItem,
   AIModelItem,
@@ -145,18 +145,18 @@ export const aiProvidersApi = {
     api.post<ModelDiscoveryResult>(`/ai-providers/presets/${presetId}/discover-models`, {
       api_key: apiKey,
       provider_type: providerType,
-    }),
+    }, LONG_REQUEST),
   installPreset: (presetId: string, payload: InstallPresetPayload) =>
     api.post<AIProviderItem>(`/ai-providers/presets/${presetId}/install`, payload),
   create: (payload: CreateProviderPayload) => api.post<AIProviderItem>('/ai-providers', payload),
   update: (id: number, payload: UpdateProviderPayload) => api.patch<AIProviderItem>(`/ai-providers/${id}`, payload),
   remove: (id: number) => api.delete<void>(`/ai-providers/${id}`),
   testConnection: (id: number, modelName: string) =>
-    api.post<TestConnectionResult>(`/ai-providers/${id}/test`, { model_name: modelName }),
+    api.post<TestConnectionResult>(`/ai-providers/${id}/test`, { model_name: modelName }, LONG_REQUEST),
   createModel: (providerId: number, payload: CreateModelPayload) =>
     api.post<AIModelItem>(`/ai-providers/${providerId}/models`, payload),
   discoverModels: (providerId: number) =>
-    api.post<ModelDiscoveryResult>(`/ai-providers/${providerId}/discover-models`),
+    api.post<ModelDiscoveryResult>(`/ai-providers/${providerId}/discover-models`, undefined, LONG_REQUEST),
   createModelsBulk: (providerId: number, payload: BulkModelPayload) =>
     api.post<BulkModelResult>(`/ai-providers/${providerId}/models/bulk`, payload),
   updateModel: (modelId: number, payload: UpdateModelPayload) =>

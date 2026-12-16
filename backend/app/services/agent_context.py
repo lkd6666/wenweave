@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import math
 import re
 from dataclasses import dataclass
@@ -31,6 +32,8 @@ from app.services.model_call_accounting import ModelCallTracker
 from app.services.openai_compatible_chat_model import CACHE_BOUNDARY_TEXT
 from app.services.retry_policy import RetryPolicy, retry_async
 from app.services.chat_texts import reference_text as text_attachment_reference_text
+
+logger = logging.getLogger(__name__)
 
 # Compaction is a small, single-purpose model turn. It uses an independent
 # client configuration with no SDK retry, so an upstream 5xx cannot turn into
@@ -1201,6 +1204,13 @@ source_refs 只能使用事件文本中明确出现的 event:<id>，或工具行
                 return _fit_memory_to_budget(value, self.memory_target_tokens)
 
             try:
+                # The model request can run for several minutes. Release the
+                # read transaction before yielding to the provider.
+                try:
+                    self.db.commit()
+                except SQLAlchemyError:
+                    self.db.rollback()
+                    logger.warning("agent_context_read_transaction_release_failed", exc_info=True)
                 memory = await retry_async(invoke_batch, validate=parse_batch, retry_invalid=True,
                     sink=self.retry_sink,
                     tracker_factory=self.model_call_tracker_factory,

@@ -380,7 +380,7 @@ export async function recordChatUserQuestionActivity(
 }
 
 export const chatApi = {
-  listSessions: (documentId: number, includeArchived = true) => apiGet<ChatSessionItem[]>(`/documents/${documentId}/chat-sessions?include_archived=${includeArchived}`),
+  listSessions: (documentId: number, includeArchived = true, signal?: AbortSignal) => apiGet<ChatSessionItem[]>(`/documents/${documentId}/chat-sessions?include_archived=${includeArchived}`, signal),
   createSession: (documentId: number, title = '新对话') => apiPost<ChatSessionItem>(`/documents/${documentId}/chat-sessions`, { title }),
   updateImageSettings: (documentId: number, sessionId: number, payload: { image_model_id: number | null }) => apiPatch<ChatSessionItem>(`/documents/${documentId}/chat-sessions/${sessionId}/image-settings`, payload),
   renameSession: (documentId: number, sessionId: number, title: string) => apiPatch<ChatSessionItem>(`/documents/${documentId}/chat-sessions/${sessionId}`, { title }),
@@ -399,11 +399,21 @@ export const chatApi = {
   clearThemeContext: (documentId: number, sessionId: number) => apiDelete<ChatSessionItem>(
     `/documents/${documentId}/chat-sessions/${sessionId}/theme-context`,
   ),
-  listMessages: (documentId: number, sessionId: number, includeHidden = false) => apiGet<ChatMessageItem[]>(
-    `/documents/${documentId}/messages?session_id=${encodeURIComponent(sessionId)}&include_hidden=${includeHidden}`,
-  ),
-  listRecentMessages: (documentId: number, sessionId: number, limit: number, beforeId?: number) => apiGet<ChatMessageItem[]>(
+  listMessages: async (documentId: number, sessionId: number, includeHidden = false, hiddenThroughId?: number) => {
+    const pageSize = 100
+    const pages: ChatMessageItem[][] = []
+    let beforeId = hiddenThroughId === undefined ? undefined : hiddenThroughId + 1
+    while (true) {
+      const path = `/documents/${documentId}/messages?session_id=${sessionId}&include_hidden=${includeHidden}&limit=${pageSize}`
+      const items: ChatMessageItem[] = await apiGet(path + (beforeId === undefined ? '' : `&before_id=${beforeId}`))
+      pages.push(items)
+      if (items.length < pageSize) return pages.reverse().flat()
+      beforeId = items[0].id
+    }
+  },
+  listRecentMessages: (documentId: number, sessionId: number, limit: number, beforeId?: number, signal?: AbortSignal) => apiGet<ChatMessageItem[]>(
     `/documents/${documentId}/messages?session_id=${encodeURIComponent(sessionId)}&limit=${encodeURIComponent(limit)}${beforeId === undefined ? '' : `&before_id=${encodeURIComponent(beforeId)}`}`,
+    signal,
   ),
   listHistoryArchives: (documentId: number, sessionId: number) => apiGet<ChatHistoryArchive[]>(
     `/documents/${documentId}/chat-sessions/${sessionId}/history-archives`,
@@ -419,9 +429,8 @@ export const chatApi = {
     `/documents/${documentId}/chat-runs/by-client-request/${encodeURIComponent(clientRequestId)}`,
     signal,
   ),
-  getRun: (documentId: number, runId: string, signal?: AbortSignal) => retryRequest(
-    () => apiGet<AgentRunInfo>(`/documents/${documentId}/chat-runs/${runId}`, signal),
-    { scope: 'stream', signal },
+  getRun: (documentId: number, runId: string, signal?: AbortSignal) => apiGet<AgentRunInfo>(
+    `/documents/${documentId}/chat-runs/${runId}`, signal,
   ),
   answerUserQuestion: answerChatUserQuestion,
   recordUserQuestionActivity: recordChatUserQuestionActivity,

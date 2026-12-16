@@ -101,37 +101,43 @@ function extractPreviewResourceUrls(html: string): string[] {
   )]
 }
 
-function preloadPreviewResources(
+async function preloadPreviewResources(
   html: string,
   onProgress: (progress: WorkspaceResourceProgress) => void,
+  signal: AbortSignal,
 ): Promise<void> {
   const resources = extractPreviewResourceUrls(html)
   const total = resources.length
-  onProgress({ loaded: 0, total })
-  if (total === 0) return Promise.resolve()
-
+  let nextIndex = 0
   let loaded = 0
-  const settleResource = () => {
-    loaded += 1
-    onProgress({ loaded, total })
-  }
-  return Promise.all(resources.map((source) => new Promise<void>((resolve) => {
-    let settled = false
+  onProgress({ loaded, total })
+  const loadResource = (source: string) => new Promise<void>((resolve) => {
+    const image = new Image()
     const settle = () => {
-      if (settled) return
-      settled = true
       window.clearTimeout(timeout)
-      settleResource()
+      signal.removeEventListener('abort', cancel)
+      image.onload = null
+      image.onerror = null
       resolve()
     }
-    const image = new Image()
-    const timeout = window.setTimeout(settle, PREVIEW_RESOURCE_TIMEOUT_MS)
+    const cancel = () => {
+      settle()
+      image.removeAttribute('src')
+    }
+    const timeout = window.setTimeout(cancel, PREVIEW_RESOURCE_TIMEOUT_MS)
+    signal.addEventListener('abort', cancel, { once: true })
     image.referrerPolicy = 'no-referrer'
     image.onload = settle
     image.onerror = settle
     image.src = source
     if (image.complete) queueMicrotask(settle)
-  }))).then(() => undefined)
+  })
+  await Promise.all(Array.from({ length: Math.min(3, total) }, async () => {
+    while (!signal.aborted && nextIndex < total) {
+      await loadResource(resources[nextIndex++])
+      if (!signal.aborted) onProgress({ loaded: ++loaded, total })
+    }
+  }))
 }
 
 type ComplianceButtonStatus = 'unknown' | 'checking' | 'success' | 'warning' | 'error'
@@ -520,8 +526,8 @@ export default function EditorPage() {
     setHasOlderMessages(items.length > CHAT_HISTORY_PAGE_SIZE)
     setMessages(items.slice(-CHAT_HISTORY_PAGE_SIZE))
   }, [])
-  const loadRecentMessages = useCallback((documentId: number, sessionId: number) => (
-    chatApi.listRecentMessages(documentId, sessionId, CHAT_HISTORY_PAGE_SIZE + 1)
+  const loadRecentMessages = useCallback((documentId: number, sessionId: number, signal?: AbortSignal) => (
+    chatApi.listRecentMessages(documentId, sessionId, CHAT_HISTORY_PAGE_SIZE + 1, undefined, signal)
   ), [])
   const loadOlderMessages = useCallback(async (): Promise<boolean> => {
     const sessionId = activeChatSessionId
@@ -698,16 +704,16 @@ export default function EditorPage() {
     setDraftHtml(nextHtml)
   }, [cancelAutoSave])
 
-  const resolveStoredComposerDraft = useCallback(async (documentId: number, sessionId: number) => {
+  const resolveStoredComposerDraft = useCallback(async (documentId: number, sessionId: number, signal?: AbortSignal) => {
     const saved = readChatComposerDraft(documentId, sessionId)
     if (!saved) return null
     if (saved.phase === 'editing' || saved.phase === 'retry') return saved
 
     try {
       const run = saved.runId
-        ? await chatApi.getRun(documentId, saved.runId)
+        ? await chatApi.getRun(documentId, saved.runId, signal)
         : saved.clientRequestId
-          ? await chatApi.getRunByClientRequest(documentId, saved.clientRequestId)
+          ? await chatApi.getRunByClientRequest(documentId, saved.clientRequestId, signal)
           : null
       if (run && ['pending', 'running', 'cancelling'].includes(run.status)) {
         writeChatComposerDraft(documentId, sessionId, { ...saved, phase: 'running', runId: run.run_id })
@@ -731,6 +737,7 @@ export default function EditorPage() {
         return retry
       }
     } catch {
+      if (signal?.aborted) return null
       // A disconnected backend is precisely when the original instruction
       // must remain available for retry.
     }
@@ -882,10 +889,15 @@ export default function EditorPage() {
     }
   }, [complianceLoading])
 
+  const documentLoadControllerRef = useRef<AbortController | null>(null)
   const loadDocument = useCallback(async () => {
     if (!docId || Number.isNaN(docId)) return
+    documentLoadControllerRef.current?.abort()
+    const controller = new AbortController()
+    documentLoadControllerRef.current = controller
+    const { signal } = controller
     const loadVersion = ++documentLoadVersionRef.current
-    const ownsLoad = () => loadVersion === documentLoadVersionRef.current
+    const ownsLoad = () => !signal.aborted && loadVersion === documentLoadVersionRef.current
       && documentIdRef.current === docId && attachedEditorDocumentRef.current === docId
     setLoading(true)
     setWorkspaceLoadSteps(initialWorkspaceLoadSteps())
@@ -896,15 +908,15 @@ export default function EditorPage() {
         setWorkspaceLoadSteps((current) => ({ ...current, [step]: 'completed' }))
       }
       const [doc, sessions, modelList] = await Promise.all([
-        documentsApi.get(docId).then((document) => {
+        documentsApi.get(docId, signal).then((document) => {
           markLoadStepCompleted('document')
           return document
         }),
-        chatApi.listSessions(docId).then((items) => {
+        chatApi.listSessions(docId, true, signal).then((items) => {
           markLoadStepCompleted('sessions')
           return items
         }),
-        modelsApi.list().then((items) => {
+        modelsApi.list(signal).then((items) => {
           markLoadStepCompleted('models')
           return items
         }),
@@ -923,11 +935,11 @@ export default function EditorPage() {
       }
       const [msgs, restoredComposerDraft] = activeSession
         ? await Promise.all([
-          loadRecentMessages(docId, activeSession.id).then((items) => {
+          loadRecentMessages(docId, activeSession.id, signal).then((items) => {
             markLoadStepCompleted('messages')
             return items
           }),
-          resolveStoredComposerDraft(docId, activeSession.id).then((draft) => {
+          resolveStoredComposerDraft(docId, activeSession.id, signal).then((draft) => {
             markLoadStepCompleted('draft')
             return draft
           }),
@@ -935,11 +947,6 @@ export default function EditorPage() {
         : [[], null]
       if (!ownsLoad()) return
       setWorkspaceLoadSteps((current) => ({ ...current, resources: 'loading', editor: 'loading' }))
-      await preloadPreviewResources(doc.current_html, (progress) => {
-        if (ownsLoad()) setWorkspaceResourceProgress(progress)
-      })
-      if (!ownsLoad()) return
-      markLoadStepCompleted('resources')
       setTitle(doc.title)
       setHasSourceFile(doc.has_source_file)
       documentAiEditingRef.current = Boolean(doc.is_ai_editing)
@@ -988,6 +995,9 @@ export default function EditorPage() {
       setThinkingEffort(restoredThinkingPreference.effort)
       invalidateCompliance()
       markLoadStepCompleted('editor')
+      void preloadPreviewResources(doc.current_html, (progress) => {
+        if (ownsLoad()) setWorkspaceResourceProgress(progress)
+      }, signal).then(() => markLoadStepCompleted('resources'))
     } catch (err) {
       if (!ownsLoad()) return
       message.error(err instanceof ApiError ? String(err.detail) : '加载文档失败')
@@ -1080,6 +1090,7 @@ export default function EditorPage() {
     questionTimeoutRecoveryRef.current = null
     loadDocument()
     return () => {
+      documentLoadControllerRef.current?.abort()
       documentLoadVersionRef.current += 1
       if (attachedEditorDocumentRef.current === (docId ?? null)) attachedEditorDocumentRef.current = null
       detachChatRunConnection(chatRunConnectionRef.current)
@@ -3262,8 +3273,8 @@ export default function EditorPage() {
   const handleViewHiddenHistory = async () => {
     if (!docId || !activeChatSession || activeChatSession.hidden_message_count === 0) return
     try {
-      const allMessages = await chatApi.listMessages(docId, activeChatSession.id, true)
-      setHiddenHistory(allMessages.slice(0, activeChatSession.hidden_message_count))
+      const allMessages = await chatApi.listMessages(docId, activeChatSession.id, true, activeChatSession.context_start_message_id)
+      setHiddenHistory(allMessages)
     } catch (err) {
       message.error(err instanceof ApiError ? String(err.detail) : '加载已隐藏历史失败')
     }

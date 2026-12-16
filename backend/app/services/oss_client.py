@@ -202,6 +202,7 @@ def _build_alibaba_bucket(config: StorageConfig) -> Any:
             oss2.Auth(config.access_key_id, _secret(config)),
             _normalize_endpoint(config.endpoint),
             config.bucket,
+            connect_timeout=10,
         )
 
     return _cached_storage_client(ALIYUN_OSS, config, _create)
@@ -218,7 +219,9 @@ def _build_cos_client(config: StorageConfig) -> Any:
                 SecretKey=_secret(config),
                 Scheme=urlparse(_normalize_endpoint(config.endpoint)).scheme,
                 Endpoint=_endpoint_host(config.endpoint),
-            )
+                Timeout=15,
+            ),
+            retry=1,
         )
 
     return _cached_storage_client(TENCENT_COS, config, _create)
@@ -232,6 +235,8 @@ def _build_obs_client(config: StorageConfig) -> Any:
             access_key_id=config.access_key_id,
             secret_access_key=_secret(config),
             server=_endpoint_host(config.endpoint),
+            timeout=15,
+            max_retry_count=1,
         )
 
     return _cached_storage_client(HUAWEI_OBS, config, _create)
@@ -246,6 +251,11 @@ def _build_tos_client(config: StorageConfig) -> Any:
             sk=_secret(config),
             endpoint=_normalize_endpoint(config.endpoint),
             region=config.region_or_zone.strip(),
+            connection_time=10,
+            request_timeout=30,
+            socket_timeout=30,
+            max_connections=16,
+            max_retry_count=1,
         )
 
     return _cached_storage_client(VOLCENGINE_TOS, config, _create)

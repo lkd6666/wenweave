@@ -34,6 +34,9 @@ class ModelCallRecord(Base):
 
     __tablename__ = "model_call_records"
     __table_args__ = (
+        Index("ix_model_call_records_source_id_source", "source_id", "source"),
+        Index("ix_model_call_records_kind_source_started", "model_kind", "source", "started_at"),
+        Index("ix_model_call_records_name_display", "model_name", "model_display_name"),
         Index("ix_model_call_records_started_at", "started_at"),
         Index("ix_model_call_records_status_started", "status", "started_at"),
         Index("ix_model_call_records_model_started", "model_id", "started_at"),

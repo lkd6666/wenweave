@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, UniqueConstraint, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, UniqueConstraint, func, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -13,6 +13,9 @@ class ChatSession(Base):
     """A document-scoped conversation with an independently resettable context."""
 
     __tablename__ = "chat_sessions"
+    __table_args__ = (
+        Index("ix_chat_sessions_document_archive_updated", "document_id", "is_archived", "updated_at", "id"),
+    )
 
     id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
     document_id: Mapped[int] = mapped_column(

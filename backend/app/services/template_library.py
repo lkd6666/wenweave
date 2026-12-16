@@ -213,14 +213,17 @@ def delete_asset_storage_objects(db: Session, assets: tuple[TemplateAssetStorage
         delete_asset_storage_object(db, asset)
 
 
-def read_asset_bytes(db: Session, asset: TemplateImageAsset) -> bytes:
+def read_asset_bytes(db: Session, asset: TemplateImageAsset, *, release_db: bool = False) -> bytes:
+    key = asset.object_key
     try:
         if asset.storage_mode == "local":
-            return local_uploads.local_path(asset.object_key).read_bytes()
+            return local_uploads.local_path(key).read_bytes()
         storage = _storage_if_configured(db)
+        if release_db:
+            db.close()
         if storage is None:
             raise TemplateLibraryError("模板图片存储不可用")
-        return oss_client.get_object_bytes(storage, asset.object_key)
+        return oss_client.get_object_bytes(storage, key)
     except (OSError, local_uploads.LocalUploadError) as exc:
         raise TemplateLibraryError("模板图片不存在") from exc
     except TemplateLibraryError:
@@ -423,48 +426,45 @@ async def _ask_generation_model(generation: TemplateGeneration) -> str:
     from app.models.model_call_record import ModelCallSource
     from app.services.model_call_accounting import invoke_with_accounting
 
-    db = SessionLocal()
-    try:
-        model = db.get(AIModel, generation.model_id)
-        if model is None:
-            raise TemplateLibraryError("所选 AI 模型不存在")
-        # Keep the provider request and the application-level guard aligned.
-        # The latter gets a short grace period for response parsing and cleanup.
-        request_timeout = TEMPLATE_GENERATION_TIMEOUT_SECONDS
-        chat_model, _ = build_chat_model(
-            model.provider,
-            model,
-            "disabled",
-            max_retries=0,
-            request_timeout_seconds=request_timeout,
-            streaming=False,
-        )
-        response = await invoke_with_accounting(
-            asyncio.wait_for(
-                chat_model.ainvoke([
-                    SystemMessage(content="只生成安全、静态的公众号 HTML 组件。"),
-                    HumanMessage(content=_generation_prompt(generation.prompt)),
-                ]),
-                timeout=request_timeout + TEMPLATE_GENERATION_CLEANUP_GRACE_SECONDS,
-            ),
-            model_id=model.id,
-            user_id=generation.user_id,
-            source=ModelCallSource.TEMPLATE_GENERATION,
-            source_id=generation.id,
-            provider_id=model.provider_id,
-            provider_name=model.provider.name if model.provider else "",
-            provider_type=model.provider.provider_type.value if model.provider else "",
-            model_name=model.model_name,
-            model_display_name=model.display_name,
-            reasoning_effort="off",
-            is_stream=False,
-        )
-        content = getattr(response, "content", response)
-        if isinstance(content, list):
-            content = "".join(str(item.get("text", "")) if isinstance(item, dict) else str(item) for item in content)
-        return _strip_code_fence(str(content))
-    finally:
-        db.close()
+    request_timeout = float(get_settings().TEMPLATE_GENERATION_TIMEOUT_SECONDS)
+
+    def load_model():
+        with SessionLocal() as db:
+            model = db.get(AIModel, generation.model_id)
+            if model is None:
+                raise TemplateLibraryError("所选 AI 模型不存在")
+            provider = model.provider
+            return model, provider
+
+    model, provider = await asyncio.to_thread(load_model)
+    chat_model, _ = build_chat_model(
+        provider, model, "disabled", max_retries=0,
+        request_timeout_seconds=request_timeout, streaming=False,
+    )
+    response = await invoke_with_accounting(
+        asyncio.wait_for(
+            chat_model.ainvoke([
+                SystemMessage(content="只生成安全、静态的公众号 HTML 组件。"),
+                HumanMessage(content=_generation_prompt(generation.prompt)),
+            ]),
+            timeout=request_timeout + TEMPLATE_GENERATION_CLEANUP_GRACE_SECONDS,
+        ),
+        model_id=model.id,
+        user_id=generation.user_id,
+        source=ModelCallSource.TEMPLATE_GENERATION,
+        source_id=generation.id,
+        provider_id=model.provider_id,
+        provider_name=provider.name if provider else "",
+        provider_type=provider.provider_type.value if provider else "",
+        model_name=model.model_name,
+        model_display_name=model.display_name,
+        reasoning_effort="off",
+        is_stream=False,
+    )
+    content = getattr(response, "content", response)
+    if isinstance(content, list):
+        content = "".join(str(item.get("text", "")) if isinstance(item, dict) else str(item) for item in content)
+    return _strip_code_fence(str(content))
 
 
 async def run_generation(generation_id: str) -> None:
@@ -479,13 +479,17 @@ async def run_generation(generation_id: str) -> None:
             db.commit()
             return
         generation.status = TemplateGenerationStatus.RUNNING
+        db.flush()
+        db.expunge(generation)
         db.commit()
         html = await _ask_generation_model(generation)
         soup = _normalise_html(html)
         output_html = _html_fragment(soup)
         if not output_html:
             raise TemplateLibraryError("AI 没有生成可用模板")
-        db.refresh(generation)
+        generation = db.get(TemplateGeneration, generation_id, with_for_update=True)
+        if generation is None:
+            return
         if generation.cancel_requested:
             generation.status = TemplateGenerationStatus.CANCELLED
         else:

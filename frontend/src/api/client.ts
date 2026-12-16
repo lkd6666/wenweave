@@ -1,6 +1,60 @@
 import { accessTokenSessionId, useAuthStore } from '../store/authStore'
 
 const API_BASE = '/api'
+const API_TIMEOUT_MS = 30_000
+const WRITE_TIMEOUT_MS = 60_000
+const UPLOAD_TIMEOUT_MS = 180_000
+export const LONG_REQUEST = { timeoutMs: 900_000 }
+
+function requestSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs)
+  return signal ? AbortSignal.any([signal, timeout]) : timeout
+}
+
+export async function* readEventStream(
+  input: string, init: RequestInit, idleTimeoutMs = 45_000,
+): AsyncGenerator<string> {
+  const controller = new AbortController()
+  const signal = init.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal
+  const onTimeout = () => controller.abort(new DOMException('实时连接等待超时', 'TimeoutError'))
+  let timer = globalThis.setTimeout(onTimeout, API_TIMEOUT_MS)
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  try {
+    const response = await authenticatedFetch(input, { ...init, signal })
+    if (!response.ok) {
+      let detail: unknown = response.statusText
+      try {
+        const data = await response.json()
+        detail = data.detail ?? data
+      } catch {
+        signal.throwIfAborted()
+      }
+      throw new ApiError(response.status, detail, response.headers)
+    }
+    if (!response.body) throw new ApiError(response.status, '实时连接未建立')
+    reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    while (true) {
+      globalThis.clearTimeout(timer)
+      timer = globalThis.setTimeout(onTimeout, idleTimeoutMs)
+      const { value, done } = await reader.read()
+      globalThis.clearTimeout(timer)
+      signal.throwIfAborted()
+      if (done) {
+        const tail = decoder.decode()
+        if (tail) yield tail
+        return
+      }
+      yield decoder.decode(value, { stream: true })
+    }
+  } finally {
+    globalThis.clearTimeout(timer)
+    if (reader) {
+      await reader.cancel().catch(() => undefined)
+      reader.releaseLock()
+    }
+  }
+}
 
 function apiErrorMessage(detail: unknown): string {
   if (typeof detail === 'string') return detail
@@ -36,7 +90,10 @@ interface RequestOptions {
   body?: unknown
   isFormData?: boolean
   signal?: AbortSignal
+  timeoutMs?: number
 }
+
+type RequestControl = Pick<RequestOptions, 'signal' | 'timeoutMs'>
 
 export interface UploadProgress {
   loaded: number
@@ -50,6 +107,7 @@ export interface UploadOptions {
 
 interface EventStreamOptions {
   method?: 'POST'
+  idleTimeoutMs?: number
   body?: unknown
   signal?: AbortSignal
   onEvent: (event: string, data: unknown) => void
@@ -96,7 +154,12 @@ async function refreshAccessToken(identity: RequestIdentity): Promise<boolean> {
         credentials: 'same-origin',
         ...(identity.sessionId && { headers: { 'X-Auth-Session': identity.sessionId } }),
       })
-      if (!response.ok) return false
+      if (!response.ok) {
+        if ([401, 403].includes(response.status) && sameIdentity(identity, requestIdentity())) {
+          useAuthStore.getState().clearAuth()
+        }
+        return false
+      }
       const payload = await response.json() as TokenResponse
       if (!payload.access_token || !sameIdentity(identity, requestIdentity())
         || payload.user_id !== identity.userId || accessTokenSessionId(payload.access_token) !== identity.sessionId) return false
@@ -137,7 +200,11 @@ export async function authenticatedFetch(input: RequestInfo | URL, init: Request
 }
 
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, isFormData, signal } = options
+  const { method = 'GET', body, isFormData, timeoutMs } = options
+  const signal = requestSignal(
+    timeoutMs ?? (isFormData ? UPLOAD_TIMEOUT_MS : method === 'GET' ? API_TIMEOUT_MS : WRITE_TIMEOUT_MS),
+    options.signal,
+  )
 
   const headers: Record<string, string> = {}
 
@@ -164,7 +231,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       const data = await res.json()
       detail = data.detail ?? data
     } catch {
-      // 响应体不是 JSON，忽略解析错误
+      signal.throwIfAborted()
     }
     throw new ApiError(res.status, detail, res.headers)
   }
@@ -186,6 +253,7 @@ function uploadWithCurrentAccessToken(path: string, body: FormData, options: Upl
       return
     }
     request.open('POST', `${API_BASE}${path}`)
+    request.timeout = UPLOAD_TIMEOUT_MS
     const token = useAuthStore.getState().token
     if (token) request.setRequestHeader('Authorization', `Bearer ${token}`)
     request.upload.onprogress = (event) => {
@@ -203,6 +271,7 @@ function uploadWithCurrentAccessToken(path: string, body: FormData, options: Upl
         statusText: request.statusText,
       }))
     }
+    request.ontimeout = () => { cleanup(); reject(new ApiError(0, '上传超时，请重试')) }
     request.onerror = () => { cleanup(); reject(new ApiError(0, '上传连接中断，请重试')) }
     request.onabort = () => { cleanup(); reject(signal?.reason ?? new DOMException('上传已取消', 'AbortError')) }
     signal?.addEventListener('abort', onAbort, { once: true })
@@ -240,10 +309,10 @@ export async function apiUpload<T>(path: string, body: FormData, options: Upload
   return response.status === 204 ? undefined as T : await response.json() as T
 }
 
-export async function apiBlob(path: string, options: Pick<RequestOptions, 'signal'> = {}): Promise<Blob> {
+export async function apiBlob(path: string, options: RequestControl = {}): Promise<Blob> {
   const res = await authenticatedFetch(`${API_BASE}${path}`, {
     method: 'GET',
-    signal: options.signal,
+    signal: requestSignal(options.timeoutMs ?? API_TIMEOUT_MS, options.signal),
   })
 
   if (!res.ok) {
@@ -264,26 +333,12 @@ export async function apiEventStream(path: string, options: EventStreamOptions):
   const headers: Record<string, string> = { Accept: 'text/event-stream' }
   if (body !== undefined) headers['Content-Type'] = 'application/json'
 
-  const res = await authenticatedFetch(`${API_BASE}${path}`, {
+  const chunks = readEventStream(`${API_BASE}${path}`, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
-  })
-  if (!res.ok) {
-    let detail: unknown = res.statusText
-    try {
-      const data = await res.json()
-      detail = data.detail ?? data
-    } catch {
-      // Event streams can fail before the response body is established.
-    }
-    throw new ApiError(res.status, detail, res.headers)
-  }
-  if (!res.body) throw new ApiError(res.status, '推送进度连接未建立')
-
-  const reader = res.body.getReader()
-  const decoder = new TextDecoder()
+  }, options.idleTimeoutMs ?? 900_000)
   let buffer = ''
   const consumeEvent = (rawEvent: string) => {
     const lines = rawEvent.split('\n')
@@ -297,30 +352,28 @@ export async function apiEventStream(path: string, options: EventStreamOptions):
     try {
       onEvent(event, JSON.parse(dataLines.join('\n')))
     } catch {
-      throw new ApiError(res.status, '推送进度数据格式无效')
+      throw new ApiError(200, '推送进度数据格式无效')
     }
   }
 
-  while (true) {
-    const { value, done } = await reader.read()
-    buffer += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n')
+  for await (const chunk of chunks) {
+    buffer = (buffer + chunk).replace(/\r\n/g, '\n')
     let separator = buffer.indexOf('\n\n')
     while (separator >= 0) {
       consumeEvent(buffer.slice(0, separator))
       buffer = buffer.slice(separator + 2)
       separator = buffer.indexOf('\n\n')
     }
-    if (done) break
   }
   if (buffer.trim()) consumeEvent(buffer)
 }
 
 export const api = {
-  get: <T>(path: string) => apiRequest<T>(path),
-  blob: (path: string, options?: Pick<RequestOptions, 'signal'>) => apiBlob(path, options),
-  post: <T>(path: string, body?: unknown) => apiRequest<T>(path, { method: 'POST', body }),
-  put: <T>(path: string, body?: unknown) => apiRequest<T>(path, { method: 'PUT', body }),
-  patch: <T>(path: string, body?: unknown) => apiRequest<T>(path, { method: 'PATCH', body }),
-  delete: <T>(path: string) => apiRequest<T>(path, { method: 'DELETE' }),
+  get: <T>(path: string, options?: RequestControl) => apiRequest<T>(path, options),
+  blob: apiBlob,
+  post: <T>(path: string, body?: unknown, options?: RequestControl) => apiRequest<T>(path, { ...options, method: 'POST', body }),
+  put: <T>(path: string, body?: unknown, options?: RequestControl) => apiRequest<T>(path, { ...options, method: 'PUT', body }),
+  patch: <T>(path: string, body?: unknown, options?: RequestControl) => apiRequest<T>(path, { ...options, method: 'PATCH', body }),
+  delete: <T>(path: string, options?: RequestControl) => apiRequest<T>(path, { ...options, method: 'DELETE' }),
   upload: apiUpload,
 }

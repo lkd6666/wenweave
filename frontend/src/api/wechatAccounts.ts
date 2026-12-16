@@ -1,4 +1,4 @@
-import { api } from './client'
+import { LONG_REQUEST, api } from './client'
 import type { WeChatAccount, WeChatAvailableAccount } from '../types'
 
 export interface WeChatAccountPayload {
@@ -17,5 +17,5 @@ export const wechatAccountsApi = {
     api.post<WeChatAccount>('/wechat-accounts', payload),
   update: (id: number, payload: Partial<WeChatAccountPayload>) => api.patch<WeChatAccount>(`/wechat-accounts/${id}`, payload),
   remove: (id: number) => api.delete<void>(`/wechat-accounts/${id}`),
-  test: (id: number) => api.post<{ success: boolean; message: string }>(`/wechat-accounts/${id}/test`),
+  test: (id: number) => api.post<{ success: boolean; message: string }>(`/wechat-accounts/${id}/test`, undefined, LONG_REQUEST),
 }

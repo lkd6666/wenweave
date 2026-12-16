@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from http.cookies import SimpleCookie
 
 from fastapi import HTTPException, Response
@@ -61,13 +62,15 @@ class AuthRefreshTests(unittest.TestCase):
         logout(Response(), current, self.db)
         self.assertEqual(refresh_access_token(Response(), current, self.db).status_code, 401)
         with self.assertRaises(HTTPException):
-            get_current_user(token=refreshed.access_token, db=self.db)
+            with patch("app.api.deps.SessionLocal", return_value=self.db):
+                get_current_user(token=refreshed.access_token)
 
     def test_resource_credential_stays_scoped(self) -> None:
         scoped = create_scoped_token(str(self.user.id), "document-download")
         self.assertEqual(decode_access_token(scoped)["scope"], "document-download")
         with self.assertRaises(HTTPException):
-            get_current_user(token=scoped, db=self.db)
+            with patch("app.api.deps.SessionLocal", return_value=self.db):
+                get_current_user(token=scoped)
 
     def test_access_token_cannot_refresh_and_refresh_token_cannot_authorize(self) -> None:
         refresh_response = refresh_access_token(
@@ -81,7 +84,8 @@ class AuthRefreshTests(unittest.TestCase):
         refresh_token = create_refresh_token(str(self.user.id))
         self.assertEqual(decode_access_token(refresh_token)["token_type"], REFRESH_TOKEN_TYPE)
         with self.assertRaises(HTTPException) as access_error:
-            get_current_user(token=refresh_token, db=self.db)
+            with patch("app.api.deps.SessionLocal", return_value=self.db):
+                get_current_user(token=refresh_token)
         self.assertEqual(access_error.exception.status_code, 401)
 
 

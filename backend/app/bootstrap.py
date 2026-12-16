@@ -2011,17 +2011,78 @@ def migrate_schema() -> None:
         # document cannot predate its latest persisted edit.
         repair_document_activity_timestamps(connection)
 
-        # Older messages did not retain an author. Every persisted user turn
-        # has an AgentRun, which is the authoritative historical owner. This
-        # runs after committing the bound ORM session's savepoint above.
-        connection.execute(
-            text(
-                "UPDATE chat_messages SET created_by_id = ("
-                "SELECT user_id FROM agent_runs "
-                "WHERE agent_runs.user_message_id = chat_messages.id"
-                ") WHERE created_by_id IS NULL"
-            )
+        # Older messages did not retain an author. Backfill them in bounded
+        # batches so a large history cannot exceed the database read timeout.
+        # The foreign key normally supplies this index on MySQL, while older
+        # SQLite databases may not have one.
+        run_indexes = inspect(connection).get_indexes("agent_runs")
+        has_user_message_index = any(
+            tuple(index.get("column_names") or ())[:1] == ("user_message_id",)
+            for index in run_indexes
         )
+        if not has_user_message_index:
+            connection.execute(text("CREATE INDEX ix_agent_runs_user_message_id ON agent_runs (user_message_id)"))
+
+        batch_size = 500
+        last_message_id = 0
+        while True:
+            message_ids = connection.execute(
+                text(
+                    "SELECT DISTINCT chat_messages.id FROM chat_messages "
+                    "JOIN agent_runs ON agent_runs.user_message_id = chat_messages.id "
+                    "WHERE chat_messages.created_by_id IS NULL AND chat_messages.id > :last_message_id "
+                    "ORDER BY chat_messages.id LIMIT :batch_size"
+                ),
+                {"last_message_id": last_message_id, "batch_size": batch_size},
+            ).scalars().all()
+            if not message_ids:
+                break
+
+            id_parameters = {
+                f"message_id_{index}": message_id
+                for index, message_id in enumerate(message_ids)
+            }
+            id_placeholders = ", ".join(f":{name}" for name in id_parameters)
+            connection.execute(
+                text(
+                    "UPDATE chat_messages SET created_by_id = ("
+                    "SELECT user_id FROM agent_runs "
+                    "WHERE agent_runs.user_message_id = chat_messages.id"
+                    f") WHERE created_by_id IS NULL AND id IN ({id_placeholders})"
+                ),
+                id_parameters,
+            )
+            last_message_id = int(message_ids[-1])
+
+        # create_all does not add indexes to an existing table.
+        performance_tables = (
+            "model_call_records",
+            "documents",
+            "document_groups",
+            "document_versions",
+            "chat_messages",
+            "chat_sessions",
+            "agent_runs",
+            "image_library_assets",
+            "document_imports",
+            "operation_logs",
+        )
+        from app.db.base import Base
+
+        index_inspector = inspect(connection)
+        for table_name in performance_tables:
+            existing_indexes = {item["name"] for item in index_inspector.get_indexes(table_name)}
+            for index in sorted(Base.metadata.tables[table_name].indexes, key=lambda item: item.name):
+                if index.name not in existing_indexes and not index.unique:
+                    index.create(connection)
+        operation_log_indexes = {item["name"] for item in index_inspector.get_indexes("operation_logs")}
+        for name in ("action", "client_ip", "document_id", "status", "created_at"):
+            index_name = f"ix_operation_logs_{name}"
+            if index_name in operation_log_indexes:
+                ddl = f"DROP INDEX {index_name}"
+                if connection.dialect.name == "mysql":
+                    ddl += " ON operation_logs"
+                connection.execute(text(ddl))
 
         # Record the full metadata-aware contract marker only after every DDL
         # and compatibility repair in this transaction succeeds so subsequent

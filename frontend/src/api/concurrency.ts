@@ -242,7 +242,7 @@ export const concurrencyApi = {
   upsertUserRule: (userId: number, payload: UserConcurrencyRuleUpsert) =>
     api.put<UserConcurrencyRule>(`/concurrency/users/${userId}`, payload),
   deleteUserRule: (userId: number) => api.delete<void>(`/concurrency/users/${userId}`),
-  getRuntime: () => api.get<RuntimeOverview>('/concurrency/runtime'),
+  getRuntime: (signal?: AbortSignal) => api.get<RuntimeOverview>('/concurrency/runtime', { signal }),
   cancelAgentRun: (runId: string) =>
     api.post<{ run_id: string; status: string }>(`/concurrency/runtime/agent-runs/${encodeURIComponent(runId)}/cancel`),
   cancelImageGeneration: (generationId: string) =>

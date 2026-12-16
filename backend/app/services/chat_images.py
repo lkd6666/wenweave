@@ -23,6 +23,7 @@ from app.services import local_uploads, oss_client
 
 MAX_CHAT_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_CHAT_IMAGES_PER_MESSAGE = 100
+_STORAGE_LOOKUP = object()
 CHAT_IMAGE_DRAFT_TTL = timedelta(hours=24)
 CHAT_IMAGE_TOKEN_COST = 1_024
 MAX_CHAT_IMAGE_PAGE_SIZE = 32
@@ -52,7 +53,15 @@ def _safe_filename(value: str, fallback_extension: str) -> str:
     return name[:512] or f"image.{fallback_extension}"
 
 
-def create_attachment(db: Session, *, document_id: int, uploader_id: int, data: bytes, filename: str) -> ChatImageAttachment:
+def create_attachment(
+    db: Session,
+    *,
+    document_id: int,
+    uploader_id: int,
+    data: bytes,
+    filename: str,
+    storage_config: StorageConfig | None | object = _STORAGE_LOOKUP,
+) -> ChatImageAttachment:
     if len(data) > MAX_CHAT_IMAGE_BYTES:
         raise ChatImageError("图片不能超过 10MB")
     try:
@@ -63,7 +72,7 @@ def create_attachment(db: Session, *, document_id: int, uploader_id: int, data: 
         raise ChatImageError("聊天图片仅支持 PNG、JPG/JPEG、WEBP 或 GIF")
 
     attachment_id = str(uuid4())
-    storage = _storage_if_configured(db)
+    storage = _storage_if_configured(db) if storage_config is _STORAGE_LOOKUP else storage_config
     if storage is None:
         storage_mode = "local"
         object_key = local_uploads.chat_image_key(attachment_id, image.extension)
@@ -128,17 +137,20 @@ def create_library_attachment(
     return attachment
 
 
-def read_attachment_bytes(db: Session, attachment: ChatImageAttachment | ImageLibraryAsset) -> bytes:
+def read_attachment_bytes(db: Session, attachment: ChatImageAttachment | ImageLibraryAsset, *, release_db: bool = False) -> bytes:
+    key = attachment.object_key
     if attachment.storage_mode == "local":
         try:
-            return local_uploads.local_path(attachment.object_key).read_bytes()
+            return local_uploads.local_path(key).read_bytes()
         except (OSError, local_uploads.LocalUploadError) as exc:
             raise ChatImageError("聊天图片已不存在") from exc
     storage = _storage_if_configured(db)
+    if release_db:
+        db.close()
     if storage is None:
         raise ChatImageError("聊天图片存储不可用")
     try:
-        return oss_client.get_object_bytes(storage, attachment.object_key)
+        return oss_client.get_object_bytes(storage, key)
     except Exception as exc:  # noqa: BLE001
         raise ChatImageError("聊天图片已不存在") from exc
 

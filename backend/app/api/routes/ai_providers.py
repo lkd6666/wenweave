@@ -1,3 +1,4 @@
+import asyncio
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -1016,7 +1017,7 @@ async def test_provider_connection(
         .filter(AIModel.provider_id == provider.id, AIModel.model_name == payload.model_name)
         .first()
     )
-    tracker = ModelCallTracker(
+    tracker_kwargs = dict(
         model_id=int(matched_model.id) if matched_model is not None else 0,
         user_id=int(admin.id),
         username=admin.username,
@@ -1032,6 +1033,8 @@ async def test_provider_connection(
         is_stream=False,
     )
     client = build_ai_client(provider)
+    db.close()
+    tracker = await asyncio.to_thread(ModelCallTracker, **tracker_kwargs)
     start = time.monotonic()
     try:
         result = await client.chat(
@@ -1041,20 +1044,20 @@ async def test_provider_connection(
         )
         latency_ms = int((time.monotonic() - start) * 1000)
         usage_payload = getattr(result, "usage", None)
-        tracker.complete(usage_payload if isinstance(usage_payload, dict) else None, http_status=200)
+        await asyncio.to_thread(tracker.complete, usage_payload if isinstance(usage_payload, dict) else None, http_status=200)
         return TestConnectionResult(
             success=True,
             message=f"连接成功（{latency_ms} ms），模型返回：{result.content.strip()[:80] or '(空)'}",
             latency_ms=latency_ms,
         )
     except httpx.HTTPStatusError as e:
-        tracker.fail(e, http_status=e.response.status_code)
+        await asyncio.to_thread(tracker.fail, e, http_status=e.response.status_code)
         return TestConnectionResult(
             success=False, message=f"HTTP {e.response.status_code}: {e.response.text[:300]}"
         )
     except httpx.RequestError as e:
-        tracker.fail(e)
+        await asyncio.to_thread(tracker.fail, e)
         return TestConnectionResult(success=False, message=f"网络请求失败: {e}")
     except Exception as e:  # noqa: BLE001 兜底捕获，避免第三方 SDK/接口的未知异常导致 500
-        tracker.fail(e)
+        await asyncio.to_thread(tracker.fail, e)
         return TestConnectionResult(success=False, message=f"未知错误: {e}")

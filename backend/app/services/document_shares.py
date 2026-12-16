@@ -126,7 +126,7 @@ def request_ip_address(request: Request) -> str:
             trusted_client_ip_headers=getattr(current_settings, "trusted_client_ip_headers_list", ()),
             trusted_proxy_hops=int(getattr(current_settings, "TRUSTED_PROXY_HOPS", 0) or 0),
         )
-    return resolve_client_ip(request)
+    return resolve_client_ip(request, cached_only=True)
 
 
 def visitor_cookie_name(share: DocumentShare) -> str:

@@ -3,7 +3,7 @@ from __future__ import annotations
 import enum
 from datetime import datetime
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Integer, String, UniqueConstraint, func
+from sqlalchemy import DateTime, Enum, ForeignKey, Integer, String, UniqueConstraint, func, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -20,6 +20,7 @@ class DocumentVersionSource(str, enum.Enum):
 class DocumentVersion(Base):
     __tablename__ = "document_versions"
     __table_args__ = (
+        Index("ix_document_versions_created_source_author", "created_at", "source", "created_by_id"),
         UniqueConstraint("document_id", "version_number", name="uq_document_versions_document_number"),
     )
 

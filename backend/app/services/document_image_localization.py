@@ -70,17 +70,30 @@ async def localize_document_html(
     include_public_remote: bool = True,
 ) -> ImageLocalizationResult:
     """Copy each non-document image into article storage without mutating the document."""
+    document_id = document.id
+    storage = _storage_if_configured(db)
+    if storage is not None:
+        db.expunge(storage)
+
+    template_assets: dict[str, bytes] = {}
+    for asset_id in set(re.findall(r"/api/template-library/assets/([0-9a-fA-F-]{36})", html)):
+        asset = db.get(TemplateImageAsset, asset_id)
+        if asset is None:
+            raise ImageLocalizationError("组件图片不存在")
+        try:
+            template_assets[asset_id] = read_asset_bytes(db, asset, release_db=True)
+        except (TemplateLibraryError, local_uploads.LocalUploadError) as exc:
+            raise ImageLocalizationError(str(exc) or "组件图片不存在") from exc
+
+    db.commit()
+
     async def load_image(source: str, client: httpx.AsyncClient):
         asset_id = _template_asset_id(source)
         if asset_id:
-            asset = db.get(TemplateImageAsset, asset_id)
-            if asset is None:
+            data = template_assets.get(asset_id)
+            if data is None:
                 raise ImageLocalizationError("组件图片不存在")
-            try:
-                data = read_asset_bytes(db, asset)
-                return data, local_uploads.inspect_image(data)
-            except (TemplateLibraryError, local_uploads.LocalUploadError) as exc:
-                raise ImageLocalizationError(str(exc) or "组件图片不存在") from exc
+            return data, local_uploads.inspect_image(data)
         normalized_source = source.strip().lower()
         if normalized_source.startswith("blob:"):
             raise ImageLocalizationError("检测到浏览器临时图片（blob:），请在编辑器中重新上传该图片")
@@ -101,7 +114,8 @@ async def localize_document_html(
     def store_image(data: bytes, _image: local_uploads.ImageInfo, source: str) -> StoredImage:
         try:
             persisted = store_tracked_document_image(
-                db, data, f"localized-{source.rsplit('/', 1)[-1] or 'image'}", document_id=document.id
+                db, data, f"localized-{source.rsplit('/', 1)[-1] or 'image'}",
+                document_id=document_id, storage_config=storage,
             )
             return StoredImage(url=persisted.url, handle=persisted)
         except DocumentImageStorageError as exc:
@@ -110,14 +124,17 @@ async def localize_document_html(
     def cleanup_image(persisted: StoredImage) -> None:
         handle = persisted.handle
         if isinstance(handle, StoredDocumentImage):
-            delete_tracked_document_image(db, handle)
+            delete_tracked_document_image(db, handle, storage_config=storage)
 
     return await localize_html_images(
         html,
         load_image=load_image,
         store_image=store_image,
         cleanup_image=cleanup_image,
-        is_local_source=lambda source: _is_document_local_source(db, source)
+        is_local_source=lambda source: (
+            urlsplit(source).path if source.lower().startswith(("http://", "https://")) else source
+        ).startswith(_LOCAL_DOCUMENT_PREFIXES)
+        or bool(storage and oss_client.storage_object_key_for_url(storage, source))
         or (not include_public_remote and _template_asset_id(source) is None and _is_public_remote_source(source)),
         max_images=MAX_DOCUMENT_LOCALIZATION_IMAGES,
         max_total_bytes=MAX_DOCUMENT_LOCALIZATION_BYTES,

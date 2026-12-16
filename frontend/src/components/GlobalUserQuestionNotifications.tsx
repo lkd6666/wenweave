@@ -1,3 +1,4 @@
+import { useAuthStore } from '../store/authStore'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, FloatButton, Modal, Tooltip, message } from 'antd'
 import { BellOutlined, MinusOutlined } from '@ant-design/icons'
@@ -74,29 +75,54 @@ export default function GlobalUserQuestionNotifications({
     return () => document.removeEventListener('visibilitychange', updateVisibility)
   }, [])
 
+  const visibilityStateFallback = typeof BroadcastChannel === 'undefined' || !navigator.locks ? visibilityState : 'visible'
+  const userId = useAuthStore((state) => state.user?.id)
   useEffect(() => {
+    if (userId === undefined) return
     const controller = new AbortController()
-    void (async () => {
+    const { signal } = controller
+    let snapshot: PendingChatUserQuestion[] | undefined
+    const channel = typeof BroadcastChannel !== 'undefined' && navigator.locks
+      ? new BroadcastChannel(`pending-chat-questions-${userId}`) : null
+    const stream = async () => {
       let attempt = 0
-      while (!controller.signal.aborted) {
+      while (!signal.aborted) {
         try {
-          for await (const snapshot of streamPendingChatUserQuestions(controller.signal)) {
+          for await (const items of streamPendingChatUserQuestions(signal)) {
+            if (signal.aborted) return
             attempt = 0
-            setQuestions(snapshot)
+            snapshot = items
+            setQuestions(items)
+            channel?.postMessage(items)
           }
         } catch (error) {
-          if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return
+          if (signal.aborted || (error instanceof ApiError && [401, 403].includes(error.status))) return
         }
-        attempt += 1
         try {
-          await reconnectDelay(attempt, controller.signal)
+          await reconnectDelay(++attempt, signal)
         } catch {
           return
         }
       }
-    })()
-    return () => controller.abort()
-  }, [])
+    }
+    if (channel) {
+      channel.onmessage = ({ data }) => {
+        if (data === 'snapshot') {
+          if (snapshot) channel.postMessage(snapshot)
+        } else if (Array.isArray(data)) {
+          setQuestions(data)
+        }
+      }
+      channel.postMessage('snapshot')
+      void navigator.locks.request(channel.name, { signal }, stream).catch(() => undefined)
+    } else if (visibilityStateFallback === 'visible') {
+      void stream()
+    }
+    return () => {
+      controller.abort()
+      channel?.close()
+    }
+  }, [userId, visibilityStateFallback])
 
   useEffect(() => {
     const pendingIds = new Set(questions.map((item) => item.question.id))

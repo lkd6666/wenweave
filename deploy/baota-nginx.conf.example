@@ -1,24 +1,41 @@
 # Replace example.com and /www/wwwroot/yibanpaiban before enabling this site.
+upstream yibanpaiban_backend {
+    server 127.0.0.1:8001;
+    keepalive 16;
+}
+
 server {
     listen 80;
     listen [::]:80;
     server_name example.com;
+    # In the existing TLS server, add http2 on; (Nginx 1.25.1+).
+    # On older releases add http2 to the existing listen 443 ssl directives.
+    root /www/wwwroot/yibanpaiban/frontend/dist;
+
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Ali-CDN-Real-IP $http_ali_cdn_real_ip;
+    proxy_set_header CF-Connecting-IP $http_cf_connecting_ip;
+    proxy_set_header X-CDN-Origin-Verify $http_x_cdn_origin_verify;
+    proxy_connect_timeout 5s;
+    proxy_read_timeout 60s;
+    proxy_send_timeout 60s;
+
+    location ^~ /assets/ {
+        try_files $uri @yibanpaiban_app;
+        expires 30d;
+    }
 
     # Let the application enforce its 50 MB import limit with multipart overhead.
     client_max_body_size 55m;
 
     # Keep agent tokens unbuffered and prohibit cache/CDN storage for SSE.
-    location ~ ^/api/documents/[0-9]+/(?:chat-runs/[A-Za-z0-9-]+/events|wechat-drafts/stream)$ {
-        proxy_pass http://127.0.0.1:8001;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        # Preserve authoritative CDN real-IP and optional origin-verify headers.
-        proxy_set_header Ali-CDN-Real-IP $http_ali_cdn_real_ip;
-        proxy_set_header CF-Connecting-IP $http_cf_connecting_ip;
-        proxy_set_header X-CDN-Origin-Verify $http_x_cdn_origin_verify;
+    location ~ ^/api/(?:chat-user-questions/events|documents/[0-9]+/(?:chat-runs/[A-Za-z0-9-]+/events|wechat-drafts/stream|chat-context/compact))$ {
+        proxy_pass http://yibanpaiban_backend;
 
         proxy_buffering off;
         proxy_request_buffering off;
@@ -38,22 +55,17 @@ server {
         add_header Surrogate-Control "no-store" always;
     }
 
-    location / {
-        proxy_pass http://127.0.0.1:8001;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        # Preserve authoritative CDN real-IP and optional origin-verify headers.
-        proxy_set_header Ali-CDN-Real-IP $http_ali_cdn_real_ip;
-        proxy_set_header CF-Connecting-IP $http_cf_connecting_ip;
-        proxy_set_header X-CDN-Origin-Verify $http_x_cdn_origin_verify;
-
-        # Agent SSE streams can run for up to 15 minutes.
-        proxy_buffering off;
-        proxy_cache off;
+    # Non-streaming imports, remote checks and document writes can take longer.
+    location ~ ^/api/(?:documents/(?:imports/|link-imports/|[0-9]+(?:$|/(?:content|images|wechat-drafts|wechat-cover|chat-images)))|template-library/templates|ai-providers/|image-library/assets/|wechat-accounts/|storage/) {
+        proxy_pass http://yibanpaiban_backend;
         proxy_read_timeout 900s;
-        proxy_send_timeout 900s;
+    }
+
+    location @yibanpaiban_app {
+        proxy_pass http://yibanpaiban_backend;
+    }
+
+    location / {
+        proxy_pass http://yibanpaiban_backend;
     }
 }

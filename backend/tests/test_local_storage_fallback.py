@@ -48,12 +48,10 @@ class LocalStorageFallbackTests(unittest.TestCase):
         return UploadFile(filename=filename, file=BytesIO(data), headers={"content-type": content_type})
 
     def test_storage_management_uses_isolated_local_namespace_without_oss(self) -> None:
-        uploaded = asyncio.run(
-            storage.upload_storage_object(
-                self._upload(b"local-only", "notes.txt", "text/plain"),
-                "reports",
-                self.db,
-            )
+        uploaded = storage.upload_storage_object(
+            self._upload(b"local-only", "notes.txt", "text/plain"),
+            "reports",
+            self.db,
         )
         self.assertTrue(uploaded.key.startswith("reports/"))
         path = local_uploads.managed_object_path(uploaded.key)
@@ -86,13 +84,11 @@ class LocalStorageFallbackTests(unittest.TestCase):
         self.db.add(document)
         self.db.commit()
 
-        uploaded = asyncio.run(
-            documents.upload_wechat_cover(
-                document.id,
-                self._upload(PNG, "cover.png", "image/png"),
-                self.user,
-                self.db,
-            )
+        uploaded = documents.upload_wechat_cover(
+            document.id,
+            self._upload(PNG, "cover.png", "image/png"),
+            self.user,
+            self.db,
         )
         self.assertTrue(uploaded.url.startswith("/api/documents/local-images/"))
         payload = documents._local_document_image_payload(self.db, document, uploaded.url)

@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.core.config import get_settings
 from app.models.document import DocumentSourceType
 from app.models.document_version import DocumentVersionSource
+from app.schemas.datetime import DatabaseClockRead
 from app.schemas.wechat import WeChatArticleMetadata
 from app.schemas.html_validation import HtmlValidationReportRead
 
@@ -43,7 +44,7 @@ class VisibilityTargetsRead(BaseModel):
     groups: list[VisibilityGroupTarget]
 
 
-class DocumentSummary(BaseModel):
+class DocumentSummary(DatabaseClockRead):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -165,7 +166,7 @@ class WebArticleImportPreview(BaseModel):
     expires_at: datetime
 
 
-class DocumentVersionSummary(BaseModel):
+class DocumentVersionSummary(DatabaseClockRead):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -332,7 +333,7 @@ class DocumentGroupUpdate(BaseModel):
     allowed_group_ids: list[int] | None = None
 
 
-class DocumentGroupRead(BaseModel):
+class DocumentGroupRead(DatabaseClockRead):
     model_config = ConfigDict(from_attributes=True)
 
     id: int

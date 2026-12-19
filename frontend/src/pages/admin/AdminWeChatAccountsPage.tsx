@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { formatBeijingTime } from '../../utils/beijingTime'
 import { showFriendlyErrorModal } from '../../utils/friendlyErrorFeedback'
 import {
   Alert,
@@ -155,7 +156,7 @@ export default function AdminWeChatAccountsPage() {
       render: (_, account) => <Space size={[4, 4]} wrap><Tag>{account.allowed_user_ids.length} 人</Tag><Tag color="purple">{account.allowed_group_ids.length} 组</Tag></Space>,
     },
     { title: '状态', dataIndex: 'is_active', key: 'is_active', render: (value: boolean) => <Tag color={value ? 'green' : 'default'}>{value ? '启用' : '已停用'}</Tag> },
-    { title: '更新时间', dataIndex: 'updated_at', key: 'updated_at', render: (value: string) => new Date(value).toLocaleString() },
+    { title: '更新时间', dataIndex: 'updated_at', key: 'updated_at', render: (value: string) => formatBeijingTime(value) },
     { title: '操作', key: 'actions', render: (_, account) => actions(account) },
   ]
 

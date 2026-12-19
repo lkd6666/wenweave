@@ -81,8 +81,8 @@ describe('contextInputWindowLabel', () => {
 })
 
 describe('formatMessageTime', () => {
-  const now = new Date(2026, 6, 29, 12, 0)
-  const messageTime = (day: number) => new Date(2026, 6, day, 9, 10).toISOString()
+  const now = new Date('2026-07-29T00:10:00+08:00')
+  const messageTime = (day: number) => `2026-07-${day}T09:10:00+08:00`
 
   it('uses relative labels for recent calendar days and a date for older messages', () => {
     expect(formatMessageTime(messageTime(29), now)).toBe('09:10')
@@ -93,6 +93,11 @@ describe('formatMessageTime', () => {
 
   it('returns an empty label for an invalid timestamp', () => {
     expect(formatMessageTime('invalid', now)).toBe('')
+  })
+
+  it('changes the relative day at Beijing midnight', () => {
+    expect(formatMessageTime('2026-07-28T15:59:00Z', now)).toBe('昨天 23:59')
+    expect(formatMessageTime('2026-07-28T16:01:00', now)).toBe('00:01')
   })
 })
 

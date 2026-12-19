@@ -2,6 +2,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.datetime import DatabaseClockRead
+
 
 class GroupMemberRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -12,7 +14,7 @@ class GroupMemberRead(BaseModel):
     is_active: bool
 
 
-class UserGroupRead(BaseModel):
+class UserGroupRead(DatabaseClockRead):
     model_config = ConfigDict(from_attributes=True)
 
     id: int

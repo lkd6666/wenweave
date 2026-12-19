@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { formatBeijingTime } from '../utils/beijingTime'
 import { Button, Card, Dropdown, Empty, Grid, Input, List, Modal, Pagination, Select, Space, Tabs, Tag, Tooltip, Typography, message } from 'antd'
 import type { MenuProps } from 'antd'
 import {
@@ -55,7 +56,7 @@ const SOURCE_TAG: Record<DocumentSourceType, { color: string; label: string }> =
 
 const formatUser = (user: UserReference | null) => user?.display_name || user?.username || '未知用户'
 
-const formatDate = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false })
+const formatDate = (value: string) => formatBeijingTime(value)
 
 type VisibilityTarget =
   | { type: 'document'; resource: DocumentSummary }

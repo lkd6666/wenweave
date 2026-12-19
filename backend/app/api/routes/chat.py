@@ -26,6 +26,7 @@ from app.api.sse import SSE_RESPONSE_HEADERS
 from app.bootstrap import recover_expired_agent_runs
 from app.core.config import get_settings
 from app.core.security import create_scoped_token, decode_access_token
+from app.db.datetime import database_clock_to_utc
 from app.db.session import SessionLocal, get_db
 from app.models.agent_run import AgentRun, AgentRunStatus
 from app.models.agent_run_event import AgentRunEvent
@@ -2490,7 +2491,7 @@ def list_history_archives(
             source_message_id=archive.source_message_id,
             reason=archive.reason,
             message_count=db.query(ChatMessage.id).filter(ChatMessage.history_archive_id == archive.id).count(),
-            created_at=archive.created_at,
+            created_at=database_clock_to_utc(archive.created_at, db),
         )
         for archive in archives
     ]
@@ -4991,6 +4992,8 @@ async def _execute_agent_run(
                     image_generation_context=image_generation_context,
                     model_is_multimodal=stream_model.is_multimodal,
                     provider_type=stream_model.provider.provider_type.value,
+                    provider_base_url=stream_model.provider.base_url,
+                    image_delivery_mode=stream_model.image_delivery_mode,
                     article_typography_settings=article_typography_settings,
                     prompt_cache_enabled=bool(stream_model.prompt_cache_enabled),
                     prompt_cache_key=build_agent_prompt_cache_key(stream_model.provider, stream_model, user_id),

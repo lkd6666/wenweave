@@ -12,6 +12,7 @@ from sqlalchemy.orm import Query as SqlQuery
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_admin
+from app.db.datetime import BEIJING, as_utc
 from app.db.session import get_db
 from app.models.ai_image_model import AIImageModel
 from app.models.ai_model import AIModel
@@ -116,9 +117,9 @@ def _apply_filters(
     if document_id is not None:
         query = query.filter(ModelCallRecord.document_id == document_id)
     if started_at is not None:
-        query = query.filter(ModelCallRecord.started_at >= started_at)
+        query = query.filter(ModelCallRecord.started_at >= as_utc(started_at).replace(tzinfo=None))
     if ended_at is not None:
-        query = query.filter(ModelCallRecord.started_at <= ended_at)
+        query = query.filter(ModelCallRecord.started_at <= as_utc(ended_at).replace(tzinfo=None))
     if keyword and keyword.strip():
         escaped = keyword.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         pattern = f"%{escaped}%"
@@ -243,7 +244,7 @@ def _to_read(
     duration_ms = row.duration_ms
     if duration_ms is None and row.finished_at is not None and row.started_at is not None:
         try:
-            delta = (row.finished_at - row.started_at).total_seconds()
+            delta = (as_utc(row.finished_at) - as_utc(row.started_at)).total_seconds()
             if delta >= 0:
                 duration_ms = int(round(delta * 1000))
         except TypeError:
@@ -288,8 +289,8 @@ def _to_read(
         turn=row.turn,
         request_id=row.request_id or "",
         error_message=row.error_message or "",
-        started_at=row.started_at,
-        finished_at=row.finished_at,
+        started_at=as_utc(row.started_at),
+        finished_at=as_utc(row.finished_at) if row.finished_at is not None else None,
     )
 
 
@@ -505,7 +506,7 @@ def export_model_calls_csv(
     writer = csv.writer(buffer)
     writer.writerow([
         "ID",
-        "开始时间",
+        "开始时间（UTC+8）",
         "用户",
         "账号",
         "模型ID",
@@ -539,7 +540,7 @@ def export_model_calls_csv(
     for item in items:
         writer.writerow([
             item.id,
-            _csv_safe(item.started_at.isoformat() if item.started_at else ""),
+            _csv_safe(item.started_at.astimezone(BEIJING).isoformat(timespec="seconds")),
             _csv_safe(item.user_display_name or item.username),
             _csv_safe(item.username),
             _csv_safe(item.model_name),
@@ -571,7 +572,7 @@ def export_model_calls_csv(
             _csv_safe(item.error_message),
         ])
 
-    filename = f"model-calls-{datetime.now().strftime('%Y%m%d-%H%M%S')}.csv"
+    filename = f"model-calls-{datetime.now(BEIJING):%Y%m%d-%H%M%S}.csv"
     data = buffer.getvalue().encode("utf-8")
     return StreamingResponse(
         iter([data]),

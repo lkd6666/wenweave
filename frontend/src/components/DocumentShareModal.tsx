@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import dayjs, { type Dayjs } from 'dayjs'
+import type { Dayjs } from 'dayjs'
 import { Button, DatePicker, Empty, List, Modal, Popconfirm, Space, Spin, Table, Tag, Typography, message } from 'antd'
 import { CopyOutlined, EyeOutlined, LinkOutlined, StopOutlined } from '@ant-design/icons'
 import { documentsApi } from '../api/documents'
 import { ApiError } from '../api/client'
 import type { DocumentShareRecord, DocumentShareVisit } from '../types'
+import { beijingPickerValue, beijingSelectionToIso, formatBeijingTime } from '../utils/beijingTime'
 
 type ExpiryPreset = '1d' | '7d' | '30d' | 'custom'
 
@@ -17,14 +18,14 @@ interface DocumentShareModalProps {
 
 function expiryForPreset(preset: ExpiryPreset, customValue: Dayjs | null): string | null {
   if (preset === 'custom') {
-    return customValue?.isValid() ? customValue.toISOString() : null
+    return beijingSelectionToIso(customValue) ?? null
   }
   const days = preset === '1d' ? 1 : preset === '30d' ? 30 : 7
   return new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
 }
 
 function formatDate(value: string | null): string {
-  return value ? new Date(value).toLocaleString() : '无'
+  return value ? formatBeijingTime(value) : '无'
 }
 
 function formatReferer(value: string): string {
@@ -46,7 +47,7 @@ export default function DocumentShareModal({ open, documentId, documentTitle, on
   const [loading, setLoading] = useState(false)
   const [creating, setCreating] = useState(false)
   const [preset, setPreset] = useState<ExpiryPreset>('7d')
-  const [customExpiry, setCustomExpiry] = useState<Dayjs | null>(() => dayjs().add(7, 'day'))
+  const [customExpiry, setCustomExpiry] = useState<Dayjs | null>(() => beijingPickerValue(new Date()).add(7, 'day'))
   const [editingShareId, setEditingShareId] = useState<number | null>(null)
   const [editingExpiry, setEditingExpiry] = useState<Dayjs | null>(null)
   const [savingExpiry, setSavingExpiry] = useState(false)
@@ -90,7 +91,7 @@ export default function DocumentShareModal({ open, documentId, documentTitle, on
   }
 
   const saveExpiry = async (share: DocumentShareRecord) => {
-    const expiresAt = editingExpiry?.isValid() ? editingExpiry.toISOString() : ''
+    const expiresAt = beijingSelectionToIso(editingExpiry)
     if (!expiresAt || Number.isNaN(new Date(expiresAt).getTime()) || new Date(expiresAt) <= new Date()) {
       message.error('请选择未来的有效期')
       return
@@ -161,7 +162,8 @@ export default function DocumentShareModal({ open, documentId, documentTitle, on
             ))}
             {preset === 'custom' && (
               <DatePicker
-                aria-label="指定分享截止时间"
+                aria-label="指定分享截止时间（UTC+8）"
+                placeholder="截止时间（UTC+8）"
                 showTime
                 format="YYYY-MM-DD HH:mm"
                 value={customExpiry}
@@ -188,7 +190,7 @@ export default function DocumentShareModal({ open, documentId, documentTitle, on
                     ...(share.is_active ? [
                       <Button key="expiry" type="text" onClick={() => {
                         setEditingShareId(share.id)
-                        setEditingExpiry(dayjs(share.expires_at))
+                        setEditingExpiry(beijingPickerValue(share.expires_at))
                       }}>改有效期</Button>,
                       <Popconfirm key="revoke" title="停用后该链接将立即失效，且不能恢复。" okText="停用" cancelText="取消" onConfirm={() => void revoke(share)}>
                         <Button type="text" danger icon={<StopOutlined />}>停用</Button>
@@ -210,7 +212,8 @@ export default function DocumentShareModal({ open, documentId, documentTitle, on
                         {editingShareId === share.id ? (
                           <Space wrap>
                             <DatePicker
-                              aria-label="新的分享截止时间"
+                              aria-label="新的分享截止时间（UTC+8）"
+                              placeholder="截止时间（UTC+8）"
                               showTime
                               format="YYYY-MM-DD HH:mm"
                               value={editingExpiry}

@@ -143,6 +143,10 @@ def _part_from_block(block: Any) -> dict[str, Any] | None:
     if block_type in {"image_url", "input_image"}:
         image_url = block.get("image_url")
         if isinstance(image_url, dict):
+            url = image_url.get("url")
+            mime_type = image_url.get("mime_type")
+            if isinstance(url, str) and url.startswith("https://") and mime_type in {"image/jpeg", "image/png", "image/webp"}:
+                return {"fileData": {"mimeType": mime_type, "fileUri": url}}
             image_url = image_url.get("url")
         if not isinstance(image_url, str) or not image_url.startswith("data:"):
             return None

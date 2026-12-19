@@ -220,6 +220,7 @@ CREATE TABLE ai_models (
 	is_enabled BOOL NOT NULL DEFAULT '1',
 	availability_time_ranges JSON NOT NULL,
 	is_multimodal BOOL NOT NULL DEFAULT '0',
+	image_delivery_mode VARCHAR(16) NOT NULL DEFAULT 'auto',
 	supports_disabled_thinking BOOL NOT NULL DEFAULT '1',
 	default_thinking_effort VARCHAR(16) NOT NULL DEFAULT 'auto',
 	prompt_cache_enabled BOOL NOT NULL DEFAULT '0',

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, String, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -14,6 +14,7 @@ from app.models.user_group import model_group_access, model_user_access
 DEFAULT_CONTEXT_WINDOW_TOKENS = 32_768
 DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS = 24_576
 DEFAULT_MAX_OUTPUT_TOKENS = 8_192
+ImageDeliveryMode = Literal["auto", "url", "base64"]
 
 
 class AIModel(Base):
@@ -65,6 +66,9 @@ class AIModel(Base):
     # This is an explicit administrator capability flag.  Model discovery APIs
     # are inconsistent, so new and existing models stay text-only until enabled.
     is_multimodal: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, server_default="0")
+    image_delivery_mode: Mapped[ImageDeliveryMode] = mapped_column(
+        String(16), nullable=False, default="auto", server_default="auto"
+    )
     # Whether callers may explicitly request provider-side disabled thinking.
     # Unknown models default to enabled for backwards compatibility.
     supports_disabled_thinking: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default="1")

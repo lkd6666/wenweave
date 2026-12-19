@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user_allow_password_change
 from app.core.config import get_settings
 from app.core.security import create_access_token, create_refresh_token, decode_refresh_token, verify_password
+from app.db.datetime import database_clock_to_utc
 from app.db.session import get_db
 from app.models.user import RefreshSession, User
 from app.schemas.auth import LoginRequest, TokenResponse
@@ -139,5 +140,10 @@ def logout(
 
 
 @router.get("/me", response_model=UserRead)
-def get_me(current_user: User = Depends(get_current_user_allow_password_change)) -> User:
-    return current_user
+def get_me(
+    current_user: User = Depends(get_current_user_allow_password_change),
+    db: Session = Depends(get_db),
+) -> UserRead:
+    return UserRead.model_validate(current_user).model_copy(update={
+        "created_at": database_clock_to_utc(current_user.created_at, db),
+    })

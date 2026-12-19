@@ -45,6 +45,7 @@ import {
 } from '../../api/operationLogs'
 import { usersApi } from '../../api/users'
 import type { OperationLog, OperationLogStatus, User } from '../../types'
+import { beijingSelectionToIso, formatBeijingTime } from '../../utils/beijingTime'
 
 const { Title, Text } = Typography
 
@@ -155,12 +156,6 @@ const statusPills: Array<{ value: OperationLogStatus | undefined; label: string 
   { value: 'cancelled', label: '已取消' },
 ]
 
-function toIso(value: unknown): string | undefined {
-  return value && typeof (value as { toISOString?: unknown }).toISOString === 'function'
-    ? (value as { toISOString: () => string }).toISOString()
-    : undefined
-}
-
 export default function AdminOperationLogsPage() {
   const [form] = Form.useForm()
   const [ipForm] = Form.useForm<ClientIpSettingsUpdate>()
@@ -225,8 +220,8 @@ export default function AdminOperationLogsPage() {
       document_id: values.document_id ? Number(values.document_id) : undefined,
       client_ip: values.client_ip ? String(values.client_ip).trim() : undefined,
       keyword: values.keyword ? String(values.keyword).trim() : undefined,
-      started_at: toIso(values.started_at),
-      ended_at: toIso(values.ended_at),
+      started_at: beijingSelectionToIso(values.started_at),
+      ended_at: beijingSelectionToIso(values.ended_at),
     }
     setActiveFilters(filters)
     void load(1, filters)
@@ -386,11 +381,11 @@ export default function AdminOperationLogsPage() {
 
   const columns: ColumnsType<OperationLog> = [
     {
-      title: '时间',
+      title: '时间（UTC+8）',
       dataIndex: 'created_at',
       key: 'created_at',
       width: 172,
-      render: (value: string) => <span className="model-calls-mono model-calls-time">{new Date(value).toLocaleString()}</span>,
+      render: (value: string) => <span className="model-calls-mono model-calls-time">{formatBeijingTime(value)}</span>,
     },
     {
       title: '操作者',
@@ -526,10 +521,10 @@ export default function AdminOperationLogsPage() {
             <Form.Item name="action" label="动作代码" style={{ marginBottom: 4 }}>
               <Input allowClear placeholder="例如 document.content.update" />
             </Form.Item>
-            <Form.Item name="started_at" label="开始时间" style={{ marginBottom: 4 }}>
+            <Form.Item name="started_at" label="开始时间（UTC+8）" style={{ marginBottom: 4 }}>
               <DatePicker showTime format="YYYY-MM-DD HH:mm" style={{ width: '100%' }} />
             </Form.Item>
-            <Form.Item name="ended_at" label="结束时间" style={{ marginBottom: 4 }}>
+            <Form.Item name="ended_at" label="结束时间（UTC+8）" style={{ marginBottom: 4 }}>
               <DatePicker showTime format="YYYY-MM-DD HH:mm" style={{ width: '100%' }} />
             </Form.Item>
             <Form.Item label=" " style={{ marginBottom: 4 }}>
@@ -588,7 +583,7 @@ export default function AdminOperationLogsPage() {
                       <span className="model-calls-mono">{item.client_ip || '无 IP'}</span>
                     </div>
                     <div className="admin-record-card-foot">
-                      <span className="model-calls-mono model-calls-time">{new Date(item.created_at).toLocaleString()}</span>
+                      <span className="model-calls-mono model-calls-time">{formatBeijingTime(item.created_at)}</span>
                       <Button size="small" type="primary" ghost onClick={() => void openDetail(item)}>详情</Button>
                     </div>
                   </article>
@@ -636,7 +631,7 @@ export default function AdminOperationLogsPage() {
         {selected && (
           <Descriptions column={isCompact ? 1 : 2} size="small" bordered>
             <Descriptions.Item label="时间">
-              <span className="model-calls-mono">{new Date(selected.created_at).toLocaleString()}</span>
+              <span className="model-calls-mono">{formatBeijingTime(selected.created_at)}</span>
             </Descriptions.Item>
             <Descriptions.Item label="结果">{statusTag(selected.status)}</Descriptions.Item>
             <Descriptions.Item label="操作者">{selected.actor_display_name || selected.actor_username || '未知用户'}</Descriptions.Item>

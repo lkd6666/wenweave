@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from typing import Any, AsyncIterator, Sequence
 from unittest.mock import AsyncMock, patch
 
+import httpx
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, SystemMessage, ToolMessage
@@ -30,6 +31,8 @@ from app.models.chat_image_attachment import ChatImageAttachment
 from app.models.chat_message import ChatMessage, MessageRole
 from app.models.chat_session import ChatSession
 from app.models.chat_tool_output import ChatToolOutput
+from app.models.document import DocumentImageGrant
+from app.models.storage_config import StorageConfig
 from app.services.chat_agent import (
     HtmlEditSession,
     normalise_user_question,
@@ -71,6 +74,8 @@ class ScriptedChatModel(BaseChatModel):
         self.seen_message_counts.append(len(messages))
         self.seen_messages.append(list(messages))
         step = self.script[min(len(self.seen_message_counts) - 1, len(self.script) - 1)]
+        if step.get("error"):
+            raise step["error"]
         if step.get("text"):
             yield ChatGenerationChunk(message=AIMessageChunk(content=step["text"]))
         if step.get("disconnect_after_text"):
@@ -669,6 +674,70 @@ class AgentLoopEndToEndTests(unittest.TestCase):
                 if isinstance(event.get("data"), dict) and event["event"] in {"final", "error"}
             ]
             self.assertNotIn(base64.b64encode(image_bytes).decode("ascii"), json.dumps(persisted_context, ensure_ascii=False))
+        finally:
+            engine.dispose()
+
+    def test_oss_image_view_uses_signed_url_and_can_retry_inline(self) -> None:
+        key = "images/fixture.png"
+        source = f"https://bucket.oss.example/{key}"
+        signed = f"{source}?signature=short-lived"
+        image_bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x02\x80\0\0\x01\x68"
+        request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+        rejection = httpx.Response(400, json={"error": {"message": "Failed to download image URL"}}, request=request)
+        rejected = httpx.HTTPStatusError("HTTP 400 Bad Request", request=request, response=rejection)
+        session = HtmlEditSession(f'<section><img src="{source}" alt="活动图片"></section>')
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        factory = sessionmaker(bind=engine)
+        with factory.begin() as db:
+            db.add(StorageConfig(id=1, endpoint="oss.example", bucket="bucket"))
+            db.add(DocumentImageGrant(document_id=1, object_key=key))
+
+        async def run(model):
+            return [event async for event in run_agent_loop(
+                model, "多模态测试稿", session.html, "查看配图", session.document_map(), None, [],
+                session=session, tool_output_store=ToolOutputStore(document_id=1, session_id=2, run_id="oss-view-test"),
+                actor_user_id=7, model_is_multimodal=True, provider_base_url="https://gateway.example/v1",
+                image_delivery_mode="url", tool_protocol="v1",
+            )]
+
+        def model_image_url(messages):
+            return next(
+                block["image_url"]["url"]
+                for message in messages if message.additional_kwargs.get("ephemeral_tool_images")
+                for block in message.content if block["type"] == "image_url"
+            )
+
+        try:
+            for reject_url in (False, True):
+                with self.subTest(reject_url=reject_url):
+                    model = ScriptedChatModel(
+                        script=[
+                            {"tool": ("view_article_images", {"references": [{
+                                "kind": "article", "image_slot": 1, "revision": session.workspace().revision,
+                            }]})},
+                            *([{"error": rejected}] if reject_url else []),
+                            {"text": "已查看文章图片。"},
+                        ],
+                        seen_message_counts=[], seen_messages=[],
+                    )
+                    with (
+                        patch("app.services.chat_agent.SessionLocal", factory),
+                        patch("app.services.tool_output_store.SessionLocal", factory),
+                        patch("app.services.image_view_delivery.oss_client.sign_read_url", return_value=signed) as sign,
+                        patch("app.services.image_view_delivery._image_header", new=AsyncMock(return_value=("image/png", 640, 360))),
+                        patch("app.services.image_view_delivery.oss_client.get_object_bytes", return_value=image_bytes) as read,
+                    ):
+                        events = asyncio.run(run(model))
+                    self.assertEqual(events[-1]["event"], "final", events[-1])
+                    self.assertEqual(model_image_url(model.seen_messages[1]), signed)
+                    self.assertEqual(sign.call_args.args[1:], (key, 600))
+                    self.assertEqual(read.call_count, int(reject_url))
+                    self.assertNotIn(signed, json.dumps(events, ensure_ascii=False))
+                    if reject_url:
+                        encoded = base64.b64encode(image_bytes).decode("ascii")
+                        self.assertEqual(model_image_url(model.seen_messages[2]), f"data:image/png;base64,{encoded}")
+                        self.assertEqual(sum(event["event"] == "model_turn_retry" for event in events), 1)
         finally:
             engine.dispose()
 

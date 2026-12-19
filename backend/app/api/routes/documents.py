@@ -19,6 +19,7 @@ from app.api.browser_capture_upload import BrowserCaptureUploadError, read_brows
 from app.api.deps import get_current_user
 from app.api.sse import SSE_RESPONSE_HEADERS
 from app.core.security import create_scoped_token, decode_access_token
+from app.db.datetime import database_clock_to_utc
 from app.db.session import SessionLocal, get_db
 from app.models.agent_run import AgentRun, AgentRunStatus
 from app.models.chat_message import ChatMessage, MessageRole
@@ -251,7 +252,7 @@ def _trusted_oss_image_hosts(db: Session) -> set[str]:
     return {hostname.rstrip(".").lower()} if hostname else set()
 
 
-def _wechat_draft_read(draft: WeChatDraft) -> WeChatDraftRead:
+def _wechat_draft_read(draft: WeChatDraft, db: Session) -> WeChatDraftRead:
     return WeChatDraftRead(
         id=draft.id,
         account_id=draft.account_id,
@@ -263,7 +264,7 @@ def _wechat_draft_read(draft: WeChatDraft) -> WeChatDraftRead:
         error_code=draft.error_code,
         error_message=draft.error_message,
         created_by_name=(draft.created_by.display_name or draft.created_by.username) if draft.created_by else None,
-        created_at=draft.created_at,
+        created_at=database_clock_to_utc(draft.created_at, db),
     )
 
 
@@ -1672,7 +1673,7 @@ def list_wechat_drafts(
         .limit(100)
         .all()
     )
-    return [_wechat_draft_read(draft) for draft in drafts]
+    return [_wechat_draft_read(draft, db) for draft in drafts]
 
 
 @router.get("/{document_id}/wechat-drafts/targets", response_model=list[WeChatDraftTargetRead])
@@ -2001,7 +2002,7 @@ async def _push_wechat_draft(
     db.commit()
     db.refresh(draft)
     await report("history", 98, "推送记录已保存，正在返回草稿结果…")
-    return _wechat_draft_read(draft)
+    return _wechat_draft_read(draft, db)
 
 
 async def _push_wechat_draft_in_task_session(
@@ -2199,7 +2200,7 @@ def get_document_version(
         source=version.source,
         label=version.label,
         created_by=version.created_by,
-        created_at=version.created_at,
+        created_at=database_clock_to_utc(version.created_at, db),
         html=html,
     )
 

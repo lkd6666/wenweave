@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import require_admin
 from app.core.config import get_settings
 from app.core.crypto import encrypt_secret
+from app.db.datetime import database_clock_to_utc, utc_to_database_clock
 from app.db.session import get_db
 from app.models.client_ip_settings import ClientIpSettings
 from app.models.operation_log import OperationLog, OperationLogStatus
@@ -33,7 +34,7 @@ from app.services.operation_logs import (
 router = APIRouter(prefix="/api/operation-logs", tags=["operation-logs"])
 
 
-def _to_read(item: OperationLog) -> OperationLogRead:
+def _to_read(item: OperationLog, db: Session) -> OperationLogRead:
     try:
         details = json.loads(item.details_json or "{}")
     except json.JSONDecodeError:
@@ -56,7 +57,7 @@ def _to_read(item: OperationLog) -> OperationLogRead:
         request_id=item.request_id,
         client_ip=item.client_ip,
         user_agent=item.user_agent,
-        created_at=item.created_at,
+        created_at=database_clock_to_utc(item.created_at, db),
     )
 
 
@@ -89,9 +90,9 @@ def list_operation_logs(
     if client_ip and client_ip.strip():
         query = query.filter(OperationLog.client_ip == client_ip.strip())
     if started_at is not None:
-        query = query.filter(OperationLog.created_at >= started_at)
+        query = query.filter(OperationLog.created_at >= utc_to_database_clock(started_at, db))
     if ended_at is not None:
-        query = query.filter(OperationLog.created_at <= ended_at)
+        query = query.filter(OperationLog.created_at <= utc_to_database_clock(ended_at, db))
     if keyword and keyword.strip():
         escaped = keyword.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         pattern = f"%{escaped}%"
@@ -110,10 +111,10 @@ def list_operation_logs(
         .limit(page_size)
         .all()
     )
-    return OperationLogListRead(items=[_to_read(item) for item in items], total=total, page=page, page_size=page_size)
+    return OperationLogListRead(items=[_to_read(item, db) for item in items], total=total, page=page, page_size=page_size)
 
 
-def _ip_settings_read(row: ClientIpSettings | None) -> ClientIpSettingsRead:
+def _ip_settings_read(row: ClientIpSettings | None, db: Session) -> ClientIpSettingsRead:
     env = get_settings()
     override_enabled = bool(row.override_enabled) if row is not None else False
     db_mode = "cdn" if (row is not None and str(getattr(row, "client_ip_mode", "proxy") or "").strip().lower() == "cdn") else "proxy"
@@ -177,13 +178,13 @@ def _ip_settings_read(row: ClientIpSettings | None) -> ClientIpSettingsRead:
         effective_xff_fallback=eff_xff,
         effective_trusted_cdn_proxies=eff_cdn_cidrs,
         effective_cdn_origin_verify_configured=eff_token_configured,
-        updated_at=row.updated_at if row is not None else None,
+        updated_at=database_clock_to_utc(row.updated_at, db) if row is not None and row.updated_at is not None else None,
     )
 
 
 @router.get("/ip-settings", response_model=ClientIpSettingsRead, dependencies=[Depends(require_admin)])
 def get_client_ip_settings(db: Session = Depends(get_db)) -> ClientIpSettingsRead:
-    return _ip_settings_read(get_client_ip_settings_row(db))
+    return _ip_settings_read(get_client_ip_settings_row(db), db)
 
 
 @router.put("/ip-settings", response_model=ClientIpSettingsRead)
@@ -219,7 +220,7 @@ def update_client_ip_settings(
     row.updated_by_id = admin.id
     db.commit()
     db.refresh(row)
-    result = _ip_settings_read(row)
+    result = _ip_settings_read(row, db)
     refresh_client_ip_policy(force=True)
     return result
 
@@ -234,4 +235,4 @@ def get_operation_log(log_id: int, db: Session = Depends(get_db)) -> OperationLo
     item = db.get(OperationLog, log_id)
     if not item:
         raise HTTPException(status_code=404, detail="操作日志不存在")
-    return _to_read(item)
+    return _to_read(item, db)

@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     APP_NAME: str = "微信公众号 AI 排版系统"
     APP_ENV: str = "development"
     CHAT_AGENT_TOOL_PROTOCOL: Literal["v1", "v2"] = "v2"
+    CHAT_IMAGE_URL_PROVIDER_HOSTS: str = ""
     INSTANCE_ID: str = ""
 
     SECRET_KEY: str = "change-this-to-a-random-secret-in-production"

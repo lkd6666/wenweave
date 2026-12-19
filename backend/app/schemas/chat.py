@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.core.config import get_settings
 from app.models.agent_run import AgentRunStatus
 from app.models.chat_message import MessageRole
+from app.schemas.datetime import DatabaseClockRead
 from app.schemas.document import UserReference
 from app.schemas.chat_images import ChatImageAttachmentRead
 from app.schemas.chat_texts import ChatTextAttachmentRead
@@ -214,7 +215,7 @@ class ChatMessageModelUsageRead(BaseModel):
     usage_reported: bool = False
 
 
-class ChatMessageRead(BaseModel):
+class ChatMessageRead(DatabaseClockRead):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -239,7 +240,7 @@ class ChatContextCompactResult(ChatContextStatsRead):
     compaction_notice: ChatMessageRead | None = None
 
 
-class ChatHistoryArchiveRead(BaseModel):
+class ChatHistoryArchiveRead(DatabaseClockRead):
     id: int
     source_message_id: int
     reason: str
@@ -281,7 +282,7 @@ class ChatSessionThemeContextRead(BaseModel):
     status: str
 
 
-class ChatSessionRead(BaseModel):
+class ChatSessionRead(DatabaseClockRead):
     id: int
     title: str
     is_archived: bool

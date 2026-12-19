@@ -56,6 +56,7 @@ import {
 } from '../../api/modelCalls'
 import { FriendlyErrorAlert } from '../../components/FriendlyErrorAlert'
 import { showFriendlyErrorToast } from '../../utils/friendlyErrorFeedback'
+import { beijingDate, beijingSelectionToIso, formatBeijingTime } from '../../utils/beijingTime'
 
 const { Title, Text } = Typography
 const { RangePicker } = DatePicker
@@ -192,11 +193,7 @@ function latencyToneClass(ms: number | null | undefined, fastMs: number, slowMs:
 }
 
 function formatDateTime(iso: string | null | undefined): string {
-  if (!iso) return '—'
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return iso
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+  return formatBeijingTime(iso)
 }
 
 function isLikelyPublicIp(ip: string): boolean {
@@ -430,8 +427,7 @@ export default function AdminModelCallsPage() {
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
       link.href = url
-      const now = new Date()
-      const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`
+      const stamp = beijingDate(new Date()).format('YYYYMMDD-HHmm')
       link.download = `model-calls-${stamp}.csv`
       document.body.appendChild(link)
       link.click()
@@ -808,7 +804,7 @@ export default function AdminModelCallsPage() {
     }
     if (visibleSet.has('started_at')) {
       list.push({
-        title: '时间',
+        title: '时间（UTC+8）',
         key: 'started_at',
         dataIndex: 'started_at',
         width: 164,
@@ -1063,13 +1059,11 @@ export default function AdminModelCallsPage() {
               style={{ width: '100%' }}
               showTime={{ format: 'HH:mm' }}
               format="MM-DD HH:mm"
-              placeholder={['开始时间', '结束时间']}
+              placeholder={['开始时间（UTC+8）', '结束时间（UTC+8）']}
               onChange={(dates) => {
-                if (dates && dates[0] && dates[1]) {
-                  setTimeRange([dates[0].toISOString(), dates[1].toISOString()])
-                } else {
-                  setTimeRange(null)
-                }
+                const start = beijingSelectionToIso(dates?.[0])
+                const end = beijingSelectionToIso(dates?.[1])
+                setTimeRange(start && end ? [start, end] : null)
               }}
             />
           </div>
@@ -1364,8 +1358,8 @@ export default function AdminModelCallsPage() {
                   </Button>
                 ) : '—'}
               </Descriptions.Item>
-              <Descriptions.Item label="开始时间">{formatDateTime(selected.started_at)}</Descriptions.Item>
-              <Descriptions.Item label="结束时间">{formatDateTime(selected.finished_at)}</Descriptions.Item>
+              <Descriptions.Item label="开始时间（UTC+8）">{formatDateTime(selected.started_at)}</Descriptions.Item>
+              <Descriptions.Item label="结束时间（UTC+8）">{formatDateTime(selected.finished_at)}</Descriptions.Item>
               <Descriptions.Item label="任务 / Run ID" span={detailSpan}>
                 <span className="model-calls-mono" style={{ wordBreak: 'break-all' }}>{selected.source_id || '—'}</span>
               </Descriptions.Item>

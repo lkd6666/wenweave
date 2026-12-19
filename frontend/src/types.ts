@@ -80,6 +80,8 @@ export interface ArticleTypographySettings {
   updated_at: string | null
 }
 
+export type ImageDeliveryMode = 'auto' | 'url' | 'base64'
+
 export interface AIModelItem {
   id: number
   provider_id: number
@@ -95,6 +97,7 @@ export interface AIModelItem {
   is_enabled: boolean
   availability_time_ranges: AvailabilityTimeRange[]
   is_multimodal: boolean
+  image_delivery_mode: ImageDeliveryMode
   supports_disabled_thinking: boolean
   default_thinking_effort: 'auto' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   prompt_cache_enabled: boolean

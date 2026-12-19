@@ -42,6 +42,7 @@ import {
   UpOutlined,
 } from '@ant-design/icons'
 import type { AssistantTurnBlock, ChangeSummary, ChatContextStats, ChatImageAttachment, ChatMessageItem, ChatSessionItem, ChatUserQuestion, ReasoningTrace, SelectedElementContext, TaskPlanItem, TemplateItem, ToolExecution } from '../types'
+import { beijingDate } from '../utils/beijingTime'
 import type { ThinkingEffort, ThinkingMode } from '../api/chat'
 import { MAX_CHAT_IMAGES_PER_MESSAGE } from '../api/chat'
 import { useAuthStore } from '../store/authStore'
@@ -1962,22 +1963,16 @@ function ModelUsageDetails({ usage }: { usage: NonNullable<ChatMessageItem['mode
 }
 
 export function formatMessageTime(value: string, now = new Date()): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
+  const date = beijingDate(value)
+  if (!date.isValid()) return ''
 
-  const time = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
-  const dayDifference = Math.round((
-    Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
-    - Date.UTC(date.getFullYear(), date.getMonth(), date.getDate())
-  ) / 86_400_000)
+  const time = date.format('HH:mm')
+  const dayDifference = beijingDate(now).startOf('day').diff(date.startOf('day'), 'day')
   if (dayDifference === 0) return time
   if (dayDifference === 1) return `昨天 ${time}`
   if (dayDifference > 1 && dayDifference <= 7) return `${dayDifference}天前 ${time}`
 
-  const dateLabel = [date.getFullYear(), date.getMonth() + 1, date.getDate()]
-    .map((part, index) => index === 0 ? String(part) : String(part).padStart(2, '0'))
-    .join('-')
-  return `${dateLabel} ${time}`
+  return date.format('YYYY-MM-DD HH:mm')
 }
 
 function streamingLabel(blocks: AssistantTurnBlock[], streamText: string): string {

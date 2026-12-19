@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_admin
 from app.core.crypto import decrypt_secret, encrypt_secret, mask_secret
+from app.db.datetime import database_clock_to_utc
 from app.db.session import get_db
 from app.models.user import User, UserRole
 from app.models.user_group import UserGroup, user_group_members
@@ -29,7 +30,7 @@ from app.services.wechat_official_account import WeChatApiError, WeChatOfficialA
 router = APIRouter(prefix="/api/wechat-accounts", tags=["wechat-accounts"])
 
 
-def _to_read(account: WeChatAccount) -> WeChatAccountRead:
+def _to_read(account: WeChatAccount, db: Session) -> WeChatAccountRead:
     secret = decrypt_secret(account.app_secret_encrypted)
     return WeChatAccountRead(
         id=account.id,
@@ -39,8 +40,8 @@ def _to_read(account: WeChatAccount) -> WeChatAccountRead:
         allowed_user_ids=account.allowed_user_ids,
         allowed_group_ids=account.allowed_group_ids,
         is_active=account.is_active,
-        created_at=account.created_at,
-        updated_at=account.updated_at,
+        created_at=database_clock_to_utc(account.created_at, db),
+        updated_at=database_clock_to_utc(account.updated_at, db),
     )
 
 
@@ -105,7 +106,7 @@ def list_available_accounts(
 @router.get("", response_model=list[WeChatAccountRead], dependencies=[Depends(require_admin)])
 def list_accounts(db: Session = Depends(get_db)) -> list[WeChatAccountRead]:
     accounts = db.query(WeChatAccount).order_by(WeChatAccount.id).all()
-    return [_to_read(account) for account in accounts]
+    return [_to_read(account, db) for account in accounts]
 
 
 @router.post("", response_model=WeChatAccountRead, dependencies=[Depends(require_admin)])
@@ -125,7 +126,7 @@ def create_account(payload: WeChatAccountCreate, db: Session = Depends(get_db)) 
         db.rollback()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="AppID 已被配置") from exc
     db.refresh(account)
-    return _to_read(account)
+    return _to_read(account, db)
 
 
 @router.patch("/{account_id}", response_model=WeChatAccountRead, dependencies=[Depends(require_admin)])
@@ -149,7 +150,7 @@ def update_account(account_id: int, payload: WeChatAccountUpdate, db: Session = 
         db.rollback()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="AppID 已被配置") from exc
     db.refresh(account)
-    return _to_read(account)
+    return _to_read(account, db)
 
 
 @router.delete(

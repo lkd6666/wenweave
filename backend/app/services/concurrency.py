@@ -11,6 +11,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import get_settings
+from app.db.datetime import database_clock_to_utc
 from app.models.agent_run import AgentRun, AgentRunStatus
 from app.models.ai_image_model import AIImageModel
 from app.models.ai_model import AIModel
@@ -379,7 +380,7 @@ def require_image_generation_capacity(db: Session, user_id: int) -> EffectiveUse
     return policy
 
 
-def _settings_read(snapshot: GlobalConcurrencySnapshot) -> ConcurrencyGlobalSettingsRead:
+def _settings_read(snapshot: GlobalConcurrencySnapshot, db: Session) -> ConcurrencyGlobalSettingsRead:
     return ConcurrencyGlobalSettingsRead(
         global_max_concurrent_runs=snapshot.global_max_concurrent_runs,
         default_user_max_concurrent_runs=snapshot.default_user_max_concurrent_runs,
@@ -389,7 +390,7 @@ def _settings_read(snapshot: GlobalConcurrencySnapshot) -> ConcurrencyGlobalSett
         high_priority_reserved_slots=snapshot.high_priority_reserved_slots,
         high_priority_threshold=snapshot.high_priority_threshold,
         default_user_priority=snapshot.default_user_priority,
-        updated_at=snapshot.updated_at,
+        updated_at=database_clock_to_utc(snapshot.updated_at, db) if snapshot.updated_at is not None else None,
         env_defaults=_env_defaults(),
     )
 
@@ -424,7 +425,7 @@ def get_concurrency_config(db: Session) -> ConcurrencyConfigRead:
                 member_max_concurrent_image_generations=rule.member_max_concurrent_image_generations if rule else None,
                 priority=rule.priority if rule else None,
                 note=rule.note if rule else "",
-                updated_at=rule.updated_at if rule else None,
+                updated_at=database_clock_to_utc(rule.updated_at, db) if rule else None,
             )
         )
 
@@ -452,7 +453,7 @@ def get_concurrency_config(db: Session) -> ConcurrencyConfigRead:
                 max_concurrent_image_generations=rule.max_concurrent_image_generations if rule else None,
                 priority=rule.priority if rule else None,
                 note=rule.note if rule else "",
-                updated_at=rule.updated_at if rule else None,
+                updated_at=database_clock_to_utc(rule.updated_at, db) if rule else None,
                 effective_max_concurrent_runs=policy.max_concurrent_runs,
                 effective_max_concurrent_runs_source=policy.max_concurrent_runs_source,
                 effective_starts_per_minute=policy.starts_per_minute,
@@ -466,7 +467,7 @@ def get_concurrency_config(db: Session) -> ConcurrencyConfigRead:
         )
 
     return ConcurrencyConfigRead(
-        settings=_settings_read(snapshot),
+        settings=_settings_read(snapshot, db),
         group_rules=group_reads,
         user_rules=user_reads,
     )
@@ -493,7 +494,7 @@ def update_global_concurrency_settings(
     row.updated_by_id = actor_user_id
     db.commit()
     db.refresh(row)
-    return _settings_read(get_global_concurrency_snapshot(db))
+    return _settings_read(get_global_concurrency_snapshot(db), db)
 
 
 def _is_empty_group_rule(payload: GroupConcurrencyRuleUpsert) -> bool:
@@ -551,7 +552,7 @@ def upsert_group_concurrency_rule(
         member_max_concurrent_image_generations=rule.member_max_concurrent_image_generations if rule else None,
         priority=rule.priority if rule else None,
         note=rule.note if rule else "",
-        updated_at=rule.updated_at if rule else None,
+        updated_at=database_clock_to_utc(rule.updated_at, db) if rule else None,
     )
 
 
@@ -621,7 +622,7 @@ def upsert_user_concurrency_rule(
         max_concurrent_image_generations=rule.max_concurrent_image_generations if rule else None,
         priority=rule.priority if rule else None,
         note=rule.note if rule else "",
-        updated_at=rule.updated_at if rule else None,
+        updated_at=database_clock_to_utc(rule.updated_at, db) if rule else None,
         effective_max_concurrent_runs=policy.max_concurrent_runs,
         effective_max_concurrent_runs_source=policy.max_concurrent_runs_source,
         effective_starts_per_minute=policy.starts_per_minute,
@@ -779,6 +780,7 @@ def get_runtime_overview(db: Session) -> RuntimeOverviewRead:
     executing_normal = 0
     run_items: list[RuntimeAgentRunItem] = []
     for run in active_runs:
+        run_created_at = database_clock_to_utc(run.created_at, db)
         uid = int(run.user_id)
         user = users_map.get(uid)
         gids = sorted(user_groups_map.get(uid, []))
@@ -820,16 +822,17 @@ def get_runtime_overview(db: Session) -> RuntimeOverviewRead:
                 last_phase=run.last_phase or "",
                 origin_client_ip=run.origin_client_ip or "",
                 owner_id=run.owner_id or "",
-                created_at=run.created_at,
+                created_at=run_created_at,
                 heartbeat_at=run.heartbeat_at,
                 last_progress_at=run.last_progress_at,
-                elapsed_seconds=_elapsed_seconds(run.created_at, now_utc),
+                elapsed_seconds=_elapsed_seconds(run_created_at, now_utc),
             )
         )
 
     images_by_user: dict[int, int] = {}
     image_items: list[RuntimeImageGenerationItem] = []
     for img in active_images:
+        created_at = database_clock_to_utc(img.created_at, db)
         uid = int(img.user_id)
         images_by_user[uid] = images_by_user.get(uid, 0) + 1
         user = users_map.get(uid)
@@ -850,13 +853,14 @@ def get_runtime_overview(db: Session) -> RuntimeOverviewRead:
                 purpose=img.purpose.value,
                 quantity=int(img.quantity),
                 status=img.status.value,
-                created_at=img.created_at,
-                elapsed_seconds=_elapsed_seconds(img.created_at, now_utc),
+                created_at=created_at,
+                elapsed_seconds=_elapsed_seconds(created_at, now_utc),
             )
         )
 
     bg_items: list[RuntimeBackgroundGenerationItem] = []
     for item in active_themes:
+        created_at = database_clock_to_utc(item.created_at, db)
         uid = int(item.user_id)
         user = users_map.get(uid)
         mname, _ = chat_models_map.get(int(item.model_id), ("", ""))
@@ -872,11 +876,12 @@ def get_runtime_overview(db: Session) -> RuntimeOverviewRead:
                 model_name=mname or f"#{item.model_id}",
                 status=item.status.value,
                 progress_message=item.progress_message or item.progress_stage or "",
-                created_at=item.created_at,
-                elapsed_seconds=_elapsed_seconds(item.created_at, now_utc),
+                created_at=created_at,
+                elapsed_seconds=_elapsed_seconds(created_at, now_utc),
             )
         )
     for item in active_templates:
+        created_at = database_clock_to_utc(item.created_at, db)
         uid = int(item.user_id)
         user = users_map.get(uid)
         mname, _ = chat_models_map.get(int(item.model_id), ("", ""))
@@ -892,8 +897,8 @@ def get_runtime_overview(db: Session) -> RuntimeOverviewRead:
                 model_name=mname or f"#{item.model_id}",
                 status=item.status.value,
                 progress_message="",
-                created_at=item.created_at,
-                elapsed_seconds=_elapsed_seconds(item.created_at, now_utc),
+                created_at=created_at,
+                elapsed_seconds=_elapsed_seconds(created_at, now_utc),
             )
         )
 

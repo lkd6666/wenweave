@@ -8,6 +8,7 @@ from sqlalchemy.orm import Query as SqlQuery
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.db.datetime import BEIJING, utc_to_database_clock
 from app.db.session import get_db
 from app.models.ai_model import AIModel
 from app.models.document import Document
@@ -27,15 +28,11 @@ from app.services.model_access import accessible_models_query
 
 
 router = APIRouter(prefix="/api/workboard", tags=["workboard"])
-# Shanghai has no daylight-saving transitions. A fixed UTC+08:00 object keeps
-# period boundaries deterministic even in minimal Windows Python runtimes that
-# do not bundle the optional IANA ``tzdata`` package.
-_SHANGHAI = timezone(timedelta(hours=8), name="Asia/Shanghai")
 _RANK_LIMIT = 10
 
 
 def _period_range(period: WorkboardPeriod, now: datetime | None = None) -> tuple[datetime, datetime]:
-    current = (now or datetime.now(timezone.utc)).astimezone(_SHANGHAI)
+    current = (now or datetime.now(timezone.utc)).astimezone(BEIJING)
     if period == "today":
         start = current.replace(hour=0, minute=0, second=0, microsecond=0)
     elif period == "7d":
@@ -146,16 +143,18 @@ def get_workboard(
         for row in user_rows
     ]
 
+    document_start = utc_to_database_clock(start_at, db)
+    document_end = utc_to_database_clock(end_at, db)
     created_documents = _int(
         db.query(func.count(Document.id))
-        .filter(Document.created_at >= start_at, Document.created_at < end_at)
+        .filter(Document.created_at >= document_start, Document.created_at < document_end)
         .scalar()
     )
     ai_versions = _int(
         db.query(func.count(DocumentVersion.id))
         .filter(
-            DocumentVersion.created_at >= start_at,
-            DocumentVersion.created_at < end_at,
+            DocumentVersion.created_at >= document_start,
+            DocumentVersion.created_at < document_end,
             DocumentVersion.source == DocumentVersionSource.AI,
         )
         .scalar()
@@ -163,21 +162,21 @@ def get_workboard(
     manual_versions = _int(
         db.query(func.count(DocumentVersion.id))
         .filter(
-            DocumentVersion.created_at >= start_at,
-            DocumentVersion.created_at < end_at,
+            DocumentVersion.created_at >= document_start,
+            DocumentVersion.created_at < document_end,
             DocumentVersion.source.in_([DocumentVersionSource.MANUAL, DocumentVersionSource.RESTORE]),
         )
         .scalar()
     )
     creator_ids = union_all(
         select(Document.created_by_id.label("user_id")).where(
-            Document.created_at >= start_at,
-            Document.created_at < end_at,
+            Document.created_at >= document_start,
+            Document.created_at < document_end,
             Document.created_by_id.is_not(None),
         ),
         select(DocumentVersion.created_by_id.label("user_id")).where(
-            DocumentVersion.created_at >= start_at,
-            DocumentVersion.created_at < end_at,
+            DocumentVersion.created_at >= document_start,
+            DocumentVersion.created_at < document_end,
             DocumentVersion.created_by_id.is_not(None),
         ),
     ).subquery()

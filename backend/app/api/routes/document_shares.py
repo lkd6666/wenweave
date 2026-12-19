@@ -8,6 +8,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.db.datetime import database_clock_to_utc
 from app.db.session import get_db
 from app.models.document import Document
 from app.models.document_share import DocumentShare, DocumentShareVisit
@@ -79,7 +80,7 @@ def _to_share_read(db: Session, share: DocumentShare) -> DocumentShareRead:
         revoked_by_id=share.revoked_by_id,
         revoked_by_username=share.revoked_by_username,
         revoked_by_display_name=share.revoked_by_display_name,
-        created_at=as_utc(share.created_at),
+        created_at=database_clock_to_utc(share.created_at, db),
         is_active=is_share_active(share),
         visit_count=int(visit_count or 0),
         last_visited_at=as_utc(last_visited_at) if last_visited_at else None,
@@ -178,7 +179,7 @@ def list_document_share_visits(
                 ip_address=item.ip_address,
                 user_agent=item.user_agent,
                 referer=item.referer,
-                first_seen_at=as_utc(item.first_seen_at),
+                first_seen_at=database_clock_to_utc(item.first_seen_at, db),
                 last_seen_at=as_utc(item.last_seen_at),
             )
             for item in visits

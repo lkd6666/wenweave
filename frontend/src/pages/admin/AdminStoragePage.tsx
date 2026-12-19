@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { formatBeijingTime } from '../../utils/beijingTime'
 import { showFriendlyErrorModal } from '../../utils/friendlyErrorFeedback'
 import {
   Alert,
@@ -391,7 +392,7 @@ export default function AdminStoragePage() {
       title: '更新时间',
       key: 'last_modified',
       width: 190,
-      render: (_, item) => item.last_modified ? new Date(item.last_modified).toLocaleString() : '—',
+      render: (_, item) => formatBeijingTime(item.last_modified),
     },
     {
       title: '操作',
@@ -500,7 +501,7 @@ export default function AdminStoragePage() {
                         </div>
                         <div className="responsive-data-card-meta">
                           <span>{formatBytes(item.size)}</span>
-                          <span>{item.last_modified ? new Date(item.last_modified).toLocaleString() : '—'}</span>
+                          <span>{formatBeijingTime(item.last_modified)}</span>
                         </div>
                         <div className="responsive-data-card-actions">{objectActions(item)}</div>
                       </>

@@ -250,6 +250,27 @@ class ProviderUpdateTests(unittest.TestCase):
 
         self.assertEqual(payload.provider_name, "测试 Provider")
 
+    def test_image_delivery_mode_is_saved_per_model(self) -> None:
+        url_model = create_model(
+            self.provider_id,
+            ModelCreate(model_name="url-image", display_name="URL Image", is_multimodal=True, image_delivery_mode="url"),
+            self.db,
+        )
+        auto_model = create_model(
+            self.provider_id,
+            ModelCreate(model_name="auto-image", display_name="Auto Image", is_multimodal=True),
+            self.db,
+        )
+        self.assertEqual(ModelRead.model_validate(url_model).image_delivery_mode, "url")
+        self.assertEqual(ModelRead.model_validate(auto_model).image_delivery_mode, "auto")
+
+        update_model(url_model.id, ModelUpdate(image_delivery_mode="base64"), self.db)
+        updated = update_model(url_model.id, ModelUpdate(display_name="Updated"), self.db)
+        self.assertEqual(ModelRead.model_validate(updated).image_delivery_mode, "base64")
+        self.assertEqual(auto_model.image_delivery_mode, "auto")
+        with self.assertRaises(ValidationError):
+            ModelUpdate(image_delivery_mode="unknown")
+
     def test_enablement_round_trips_and_filters_models(self) -> None:
         text_model = create_model(
             self.provider_id,
@@ -421,6 +442,11 @@ class ProviderUpdateTests(unittest.TestCase):
             with patch("app.bootstrap.engine", engine):
                 migrate_schema()
 
+            with engine.connect() as connection:
+                self.assertEqual(
+                    connection.execute(text("SELECT image_delivery_mode FROM ai_models WHERE id = 1")).scalar_one(),
+                    "auto",
+                )
             for table_name in ("ai_providers", "ai_models", "ai_image_models"):
                 columns = {column["name"] for column in inspect(engine).get_columns(table_name)}
                 self.assertIn("is_enabled", columns)

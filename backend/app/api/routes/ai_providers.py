@@ -717,6 +717,7 @@ def create_model(provider_id: int, payload: ModelCreate, db: Session = Depends(g
         is_enabled=payload.is_enabled,
         availability_time_ranges=[item.model_dump() for item in payload.availability_time_ranges],
         is_multimodal=payload.is_multimodal,
+        image_delivery_mode=payload.image_delivery_mode,
         supports_disabled_thinking=payload.supports_disabled_thinking,
         default_thinking_effort=payload.default_thinking_effort,
         prompt_cache_enabled=payload.prompt_cache_enabled,
@@ -787,6 +788,8 @@ def update_model(model_id: int, payload: ModelUpdate, db: Session = Depends(get_
         model.availability_time_ranges = [item.model_dump() for item in payload.availability_time_ranges]
     if payload.is_multimodal is not None:
         model.is_multimodal = payload.is_multimodal
+    if payload.image_delivery_mode is not None:
+        model.image_delivery_mode = payload.image_delivery_mode
     if payload.supports_disabled_thinking is not None:
         model.supports_disabled_thinking = payload.supports_disabled_thinking
     if payload.default_thinking_effort is not None:

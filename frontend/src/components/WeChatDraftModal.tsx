@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { formatBeijingTime } from '../utils/beijingTime'
 import { useOperationScope } from '../hooks/useOperationScope'
 import { FriendlyErrorAlert } from './FriendlyErrorAlert'
 import ReactCrop, { centerCrop, makeAspectCrop, type PercentCrop } from 'react-image-crop'
@@ -564,7 +565,7 @@ export default function WeChatDraftModal({
           message={loadingHistory
             ? '正在读取本篇同步记录…'
             : latestSuccessfulDraft
-              ? `本次同步将自动覆盖该公众号最近一次成功草稿（${new Date(latestSuccessfulDraft.created_at).toLocaleString()}）。`
+              ? `本次同步将自动覆盖该公众号最近一次成功草稿（${formatBeijingTime(latestSuccessfulDraft.created_at)}）。`
               : '该公众号尚无本篇成功同步记录，首次同步将创建新草稿。'}
           style={{ marginBottom: 16 }}
         />
@@ -678,7 +679,7 @@ export default function WeChatDraftModal({
                       <span>操作人：{item.created_by_name || '已删除用户'}</span>
                       <Tag color={item.status === 'succeeded' ? 'green' : 'red'}>{item.status === 'succeeded' ? '已同步' : '失败'}</Tag>
                       <Tag color={item.sync_mode === 'update' ? 'orange' : 'blue'}>{item.sync_mode === 'update' ? '覆盖原图文' : '新建图文'}</Tag>
-                      <span>{new Date(item.created_at).toLocaleString()}</span>
+                      <span>{formatBeijingTime(item.created_at)}</span>
                     </Space>
                     <div>{item.article_title}</div>
                     {item.status === 'succeeded' && item.media_id && <div className="wechat-draft-history-detail">media_id: {item.media_id}</div>}

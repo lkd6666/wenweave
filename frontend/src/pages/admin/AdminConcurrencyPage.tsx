@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { formatBeijingTime } from '../../utils/beijingTime'
 import {
   Alert,
   Button,
@@ -981,7 +982,7 @@ export default function AdminConcurrencyPage() {
                     </div>
                     <strong className="model-calls-kpi-value">{sum?.active_model_calls ?? 0}</strong>
                     <span className="model-calls-kpi-sub">
-                      采集：{runtime?.captured_at ? new Date(runtime.captured_at).toLocaleTimeString() : '—'}
+                      采集：{formatBeijingTime(runtime?.captured_at, 'HH:mm:ss')}
                     </span>
                   </div>
                 </div>
@@ -1490,7 +1491,7 @@ export default function AdminConcurrencyPage() {
                     </Button>
                     {config?.settings.updated_at && (
                       <Text type="secondary" style={{ fontSize: 12 }}>
-                        上次修改：{new Date(config.settings.updated_at).toLocaleString()}
+                        上次修改：{formatBeijingTime(config.settings.updated_at)}
                       </Text>
                     )}
                   </Space>

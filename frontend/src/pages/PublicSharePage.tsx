@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { formatBeijingTime } from '../utils/beijingTime'
 import { Spin } from 'antd'
 import { ClockCircleOutlined, CloudServerOutlined, FileUnknownOutlined } from '@ant-design/icons'
 import { useParams } from 'react-router'
@@ -24,7 +25,7 @@ interface PublicShareLoadError {
 }
 
 function formatExpiry(value: string): string {
-  return new Date(value).toLocaleString()
+  return formatBeijingTime(value)
 }
 
 function escapeHtml(value: string): string {

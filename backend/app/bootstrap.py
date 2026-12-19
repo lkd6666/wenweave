@@ -787,6 +787,10 @@ def migrate_schema() -> None:
             connection.execute(
                 text("ALTER TABLE ai_models ADD COLUMN is_multimodal BOOLEAN NOT NULL DEFAULT 0")
             )
+        if "image_delivery_mode" not in model_columns:
+            connection.execute(
+                text("ALTER TABLE ai_models ADD COLUMN image_delivery_mode VARCHAR(16) NOT NULL DEFAULT 'auto'")
+            )
         if "supports_disabled_thinking" not in model_columns:
             connection.execute(
                 text("ALTER TABLE ai_models ADD COLUMN supports_disabled_thinking BOOLEAN NOT NULL DEFAULT 1")

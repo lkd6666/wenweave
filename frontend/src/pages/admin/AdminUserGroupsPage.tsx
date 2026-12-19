@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { formatBeijingTime } from '../../utils/beijingTime'
 import { Button, Card, Form, Grid, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography, message } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { PlusOutlined } from '@ant-design/icons'
@@ -112,7 +113,7 @@ export default function AdminUserGroupsPage() {
       dataIndex: 'created_at',
       key: 'created_at',
       width: 190,
-      render: (value: string) => new Date(value).toLocaleString(),
+      render: (value: string) => formatBeijingTime(value),
     },
     {
       title: '操作',
@@ -135,7 +136,7 @@ export default function AdminUserGroupsPage() {
               <article className="responsive-data-card" key={group.id}>
                 <div className="responsive-data-card-heading">
                   <strong>{group.name}</strong>
-                  <span className="responsive-data-card-secondary">创建于 {new Date(group.created_at).toLocaleString()}</span>
+                  <span className="responsive-data-card-secondary">创建于 {formatBeijingTime(group.created_at)}</span>
                 </div>
                 <div className="responsive-data-card-tags">
                   {group.members.length ? group.members.map((member) => (

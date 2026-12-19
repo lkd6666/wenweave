@@ -4,6 +4,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from app.core.token_budgets import DEFAULT_TOOL_RESULT_MAX_TOKENS
+from app.models.ai_model import ImageDeliveryMode
 from app.models.ai_provider import ProviderType
 
 
@@ -98,6 +99,7 @@ class ModelRead(AvailabilityTimeRanges):
     is_default: bool
     is_enabled: bool = True
     is_multimodal: bool = False
+    image_delivery_mode: ImageDeliveryMode = "auto"
     supports_disabled_thinking: bool = True
     default_thinking_effort: ThinkingEffort = "auto"
     prompt_cache_enabled: bool = False
@@ -121,6 +123,7 @@ class ModelCreate(AvailabilityTimeRanges):
     is_default: bool = False
     is_enabled: bool = True
     is_multimodal: bool = False
+    image_delivery_mode: ImageDeliveryMode = "auto"
     supports_disabled_thinking: bool = True
     default_thinking_effort: ThinkingEffort = "auto"
     prompt_cache_enabled: bool = False
@@ -147,6 +150,7 @@ class ModelUpdate(AvailabilityTimeRangesUpdate):
     is_default: bool | None = None
     is_enabled: bool | None = None
     is_multimodal: bool | None = None
+    image_delivery_mode: ImageDeliveryMode | None = None
     supports_disabled_thinking: bool | None = None
     default_thinking_effort: ThinkingEffort | None = None
     prompt_cache_enabled: bool | None = None

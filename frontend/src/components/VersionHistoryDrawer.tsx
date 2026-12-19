@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type Ref } from 'react'
+import { formatBeijingTime } from '../utils/beijingTime'
 import { Button, Checkbox, Drawer, Empty, Form, Grid, Input, List, Modal, Popconfirm, Radio, Select, Spin, Tag, Tooltip, Typography, message } from 'antd'
 import { FriendlyErrorAlert } from './FriendlyErrorAlert'
 import { ArrowLeftOutlined, CopyOutlined, EyeOutlined, HistoryOutlined, RollbackOutlined, SwapOutlined } from '@ant-design/icons'
@@ -39,16 +40,7 @@ const sourceColors: Record<DocumentVersionSource, string> = {
 }
 
 function formatTime(value: string) {
-  const time = new Date(value)
-  return Number.isNaN(time.getTime())
-    ? value
-    : new Intl.DateTimeFormat('zh-CN', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(time)
+  return formatBeijingTime(value, 'YYYY/MM/DD HH:mm')
 }
 
 function versionPreviewDocument(html: string): string {

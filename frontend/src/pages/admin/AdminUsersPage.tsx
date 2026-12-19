@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { formatBeijingTime } from '../../utils/beijingTime'
 import {
   Button,
   Card,
@@ -152,7 +153,7 @@ export default function AdminUsersPage() {
       title: '创建时间',
       dataIndex: 'created_at',
       key: 'created_at',
-      render: (v: string) => new Date(v).toLocaleString(),
+      render: (v: string) => formatBeijingTime(v),
     },
     {
       title: '操作',
@@ -186,7 +187,7 @@ export default function AdminUsersPage() {
                 </div>
                 <div className="responsive-data-card-meta">
                   <Tag color={user.role === 'admin' ? 'blue' : 'default'}>{user.role === 'admin' ? '管理员' : '普通用户'}</Tag>
-                  <span>创建于 {new Date(user.created_at).toLocaleString()}</span>
+                  <span>创建于 {formatBeijingTime(user.created_at)}</span>
                 </div>
                 <div className="responsive-data-card-actions">{userActions(user)}</div>
               </article>

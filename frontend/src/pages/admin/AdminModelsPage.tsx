@@ -51,7 +51,7 @@ import type { CreateImageModelPayload, UpdateProviderPayload } from '../../api/a
 import { ApiError } from '../../api/client'
 import { userGroupsApi } from '../../api/userGroups'
 import { usersApi } from '../../api/users'
-import type { AIImageModelItem, AIModelItem, AIProviderItem, AvailabilityTimeRange, DiscoveredModelItem, ModelDiscoveryResult, ProviderPresetItem, ProviderType, User, UserGroup } from '../../types'
+import type { AIImageModelItem, AIModelItem, AIProviderItem, AvailabilityTimeRange, DiscoveredModelItem, ImageDeliveryMode, ModelDiscoveryResult, ProviderPresetItem, ProviderType, User, UserGroup } from '../../types'
 import { deriveModelTokenBudget, formatKTokens, tokensToWholeK } from '../../utils/modelTokenBudget'
 
 const { Title, Text } = Typography
@@ -61,6 +61,12 @@ const PROVIDER_TYPE_OPTIONS = [
   { value: 'openai_responses', label: 'OpenAI Responses API' },
   { value: 'anthropic', label: 'Anthropic（Claude 系列）' },
   { value: 'gemini_native', label: 'Google Gemini 原生 API（generateContent）' },
+]
+
+const IMAGE_DELIVERY_OPTIONS: { value: ImageDeliveryMode; label: string }[] = [
+  { value: 'auto', label: '自动' },
+  { value: 'url', label: '优先 URL' },
+  { value: 'base64', label: 'Base64' },
 ]
 
 function providerProtocolLabel(providerType: string): string {
@@ -240,6 +246,7 @@ export default function AdminModelsPage() {
   const isCompact = !screens.lg
   const inputLimitK = Form.useWatch('input_limit_k', modelForm)
   const outputLimitK = Form.useWatch('output_limit_k', modelForm)
+  const modelSupportsImages = Form.useWatch('is_multimodal', modelForm)
   const selectedThinkingEfforts = (Form.useWatch('thinking_efforts', modelForm) ?? []) as string[]
   const thinkingConfigText = Form.useWatch('thinking_config_text', modelForm)
   const selectedPresetProviderType = Form.useWatch('provider_type', presetForm) as ProviderType | undefined
@@ -398,6 +405,7 @@ export default function AdminModelsPage() {
       is_default: false,
       is_enabled: true,
       is_multimodal: false,
+      image_delivery_mode: 'auto',
       supports_disabled_thinking: true,
       input_limit_k: 24,
       output_limit_k: 8,
@@ -610,6 +618,7 @@ export default function AdminModelsPage() {
       is_enabled: model.is_enabled,
       availability_time_ranges: availabilityTimeRangeFormValue(model.availability_time_ranges),
       is_multimodal: model.is_multimodal,
+      image_delivery_mode: model.image_delivery_mode ?? 'auto',
       supports_disabled_thinking: model.supports_disabled_thinking,
       thinking_config_text: Object.keys(model.thinking_config ?? {}).length ? JSON.stringify(model.thinking_config, null, 2) : '',
       thinking_efforts: thinkingEfforts(model.thinking_config),
@@ -704,6 +713,7 @@ export default function AdminModelsPage() {
           is_enabled: values.is_enabled,
           availability_time_ranges: availabilityTimeRangesPayload(values.availability_time_ranges),
           is_multimodal: values.is_multimodal,
+          image_delivery_mode: values.image_delivery_mode,
           supports_disabled_thinking: values.supports_disabled_thinking,
           default_thinking_effort: defaultThinkingEffort,
           prompt_cache_enabled: supportsPromptCache && Boolean(values.prompt_cache_enabled),
@@ -720,6 +730,7 @@ export default function AdminModelsPage() {
           is_enabled: values.is_enabled,
           availability_time_ranges: availabilityTimeRangesPayload(values.availability_time_ranges),
           is_multimodal: values.is_multimodal,
+          image_delivery_mode: values.image_delivery_mode,
           supports_disabled_thinking: values.supports_disabled_thinking,
           default_thinking_effort: defaultThinkingEffort,
           prompt_cache_enabled: supportsPromptCache && Boolean(values.prompt_cache_enabled),
@@ -2020,6 +2031,13 @@ export default function AdminModelsPage() {
                 extra="开启后，用户可在聊天输入框选择或粘贴图片。请仅为确认支持视觉输入的模型开启。"
               >
                 <Switch />
+              </Form.Item>
+              <Form.Item
+                name="image_delivery_mode"
+                label="查看图片时的传输方式"
+                extra="自动按接口判断。优先 URL 时，由上游读取 OSS 签名链接。本地图片或上游明确拒绝链接时会使用 Base64。"
+              >
+                <Select options={IMAGE_DELIVERY_OPTIONS} disabled={!modelSupportsImages} />
               </Form.Item>
               <Form.Item
                 name="supports_disabled_thinking"

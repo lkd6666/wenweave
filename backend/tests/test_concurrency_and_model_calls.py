@@ -667,6 +667,9 @@ class ModelCallLogAndExportTests(unittest.TestCase):
         csv_bytes = asyncio.run(_read_stream())
         self.assertTrue(csv_bytes.startswith(b"\xef\xbb\xbf"))
         csv_text = csv_bytes.decode("utf-8-sig")
+        self.assertIn("开始时间（UTC+8）", csv_text)
+        self.assertIn("+08:00", csv_text)
+        self.assertTrue(all(item.started_at.utcoffset() == timedelta(0) for item in listed.items))
         self.assertIn("'=EVIL()", csv_text)
         self.assertIn("'=SUM(A1:A2)", csv_text)
 

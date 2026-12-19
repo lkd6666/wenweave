@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
 from time import perf_counter
-from typing import Annotated, Any, AsyncIterator, Callable, Dict, Literal, Sequence, cast
+from typing import Annotated, Any, AsyncIterator, Awaitable, Callable, Dict, Literal, Sequence, cast
 from urllib.parse import unquote, urlsplit
 
 from langchain_anthropic import ChatAnthropic as _BaseChatAnthropic, convert_to_anthropic_tool
@@ -41,8 +41,9 @@ from pydantic import BaseModel, Field
 from app.core.crypto import decrypt_secret
 from app.services.anthropic_compatible_chat_model import AnthropicCompatibleChatModel as ChatAnthropic
 from app.core.config import get_settings
+from app.services import oss_client
 from app.services.document_images import document_image_keys
-from app.models.ai_model import AIModel
+from app.models.ai_model import AIModel, ImageDeliveryMode
 from app.models.document import Document
 from app.models.document_version import DocumentVersionSource
 from app.models.image_generation import GeneratedImageAsset, ImageGeneration, ImageGenerationStatus
@@ -59,7 +60,8 @@ from app.services.document_history_workspace import DocumentHistoryWorkspace
 from app.services.html_workspace import BlockIdentityLocator, HtmlWorkspace, WorkspaceError
 from app.services.source_workspace import ARTICLE_PATH, SourceFile, SourceWorkspace, apply_replacements, apply_unified_diff, fit_file_page, read_source, search_files_source
 from app.services.source_agent import SOURCE_RULES, SOURCE_TOOL_GROUPS, canonical_tool_groups, create_source_workspace, source_runtime_prompt, source_selections
-from app.services.chat_images import CHAT_IMAGE_TOKEN_COST, CHAT_IMAGE_PAGE_RESERVE_TOKENS, MAX_CHAT_IMAGE_PAGE_SIZE, MAX_CHAT_IMAGE_IMPORT_BATCH_SIZE, SUPPORTED_CHAT_IMAGE_TYPES, ChatImageError, attachment_article_urls, chat_attachment_url, model_image_bytes, ordered_image_attachments, read_attachment_bytes
+from app.services.chat_images import CHAT_IMAGE_TOKEN_COST, CHAT_IMAGE_PAGE_RESERVE_TOKENS, MAX_CHAT_IMAGE_PAGE_SIZE, MAX_CHAT_IMAGE_IMPORT_BATCH_SIZE, ChatImageError, attachment_article_urls, chat_attachment_url, ordered_image_attachments, read_attachment_bytes
+from app.services.image_view_delivery import ImageViewDelivery
 from app.services.document_versions import create_document_version
 from app.services.document_activity import touch_document
 from app.services.openai_compatible_chat_model import (
@@ -3431,6 +3433,7 @@ async def _stream_model_turn_with_retry(
     on_retry: Callable[[], None] | None = None,
     model_call_tracker_factory: Callable[[], ModelCallTracker] | None = None,
     terminal_ready: Callable[[], bool] | None = None,
+    recover_image_urls: Callable[[list[BaseMessage], Exception], Awaitable[list[BaseMessage] | None]] | None = None,
 ) -> AsyncIterator[Any]:
     """Replay a model turn after a transient provider failure.
 
@@ -3546,6 +3549,23 @@ async def _stream_model_turn_with_retry(
                 await asyncio.to_thread(tracker.fail, exc)
             if not isinstance(exc, Exception):
                 raise
+            if recover_image_urls is not None and not saw_visible_progress and attempt < MODEL_TURN_MAX_ATTEMPTS:
+                replacement = await recover_image_urls(list(outgoing), exc)
+                if replacement is not None:
+                    outgoing = replacement
+                    reason = "image_url_unavailable"
+                    if on_retry:
+                        on_retry()
+                    writer({"event": "model_turn_retry", "data": {
+                        "attempt": attempt + 1,
+                        "max_attempts": MODEL_TURN_MAX_ATTEMPTS,
+                        "delay_seconds": 0,
+                        "remaining_attempts": MODEL_TURN_MAX_ATTEMPTS - attempt - 1,
+                        "reason": reason,
+                        "detail": "上游无法读取图片链接，正在改用内联图片。",
+                        **({"turn": turn} if turn is not None else {}),
+                    }})
+                    continue
             delay, retry_after = _provider_retry_delay(exc, attempt)
             reason = _provider_failure_reason(exc)
             exhausted = (attempt == MODEL_TURN_MAX_ATTEMPTS
@@ -4746,6 +4766,8 @@ def _build_editor_graph(
     image_generation_context: Dict[str, Any] | None = None,
     model_is_multimodal: bool = False,
     provider_type: str = "openai_compatible",
+    provider_base_url: str = "",
+    image_delivery_mode: ImageDeliveryMode = "auto",
     system_message_factory: Callable[[], SystemMessage] | None = None,
     selected_elements_factory: Callable[[], list[Dict[str, Any]]] | None = None,
     tool_schema_only: bool = False,
@@ -4767,6 +4789,10 @@ def _build_editor_graph(
     """建立单次编辑图。工具闭包隔离了不同 SSE 请求的 HTML 状态。"""
 
     configured_run_input_budget = run_budget_tokens
+    image_delivery = ImageViewDelivery(
+        provider_type, provider_base_url, get_settings().CHAT_IMAGE_URL_PROVIDER_HOSTS, model_name,
+        mode=image_delivery_mode,
+    )
     stable_source_tools = tool_protocol == "v2" and runtime_context_factory is not None
     model_kwargs = getattr(chat_model, "model_kwargs", {})
     base_cache_key = prompt_cache_key or (model_kwargs.get("prompt_cache_key") if isinstance(model_kwargs, dict) else None)
@@ -5451,6 +5477,8 @@ def _build_editor_graph(
                             "label": f"AI 图片候选 {asset.id}",
                             "width": asset.width or None,
                             "height": asset.height or None,
+                            "size": asset.size,
+                            "content_type": asset.content_type,
                             "source": asset.url,
                             "storage": storage,
                         })
@@ -5503,6 +5531,7 @@ def _build_editor_graph(
                             "attachment_id": attachment.id,
                             "url": chat_attachment_url(attachment),
                             "attachment": attachment,
+                            "storage": storage,
                         })
                     else:
                         raise WorkspaceError("图片引用类型无效")
@@ -5542,7 +5571,32 @@ def _build_editor_graph(
         if not descriptors and page_metadata is None:
             return tool_error(tool_name, WorkspaceError(errors[0]["error"] if errors else "剩余上下文不足以加载图片画面；请缩短上下文后重试"))
 
-        async def materialize(descriptor: dict[str, Any]) -> tuple[bytes, str, int, int]:
+        async def materialize(descriptor: dict[str, Any]) -> tuple[bytes, str, int, int, str]:
+            width, height = descriptor.get("width"), descriptor.get("height")
+            known_size = descriptor.get("size")
+            known = (
+                (descriptor["content_type"], width, height)
+                if descriptor["kind"] == "generated" and width and height and 0 < (known_size or 0) <= MAX_IMAGE_BYTES
+                else None
+            )
+            if known and not include_visual_content:
+                return b"", "", width, height, ""
+
+            storage = descriptor.get("storage")
+            if include_visual_content and image_delivery.use_urls and storage is not None:
+                attachment = descriptor.get("attachment")
+                if attachment is not None:
+                    key = attachment.object_key if attachment.storage_mode == "oss" else None
+                else:
+                    key = oss_client.storage_object_key_for_url(storage, str(descriptor.get("source") or ""))
+                    if key not in authorized_keys:
+                        key = None
+                if key:
+                    remote = await image_delivery.signed_image(storage, key, known=known)
+                    if remote is not None:
+                        url, content_type, width, height = remote
+                        return b"", content_type, width, height, url
+
             if descriptor["kind"] == "searched":
                 data, _info = await fetch_candidate_preview(descriptor["candidate"])
             elif descriptor["kind"] == "chat":
@@ -5566,13 +5620,14 @@ def _build_editor_graph(
                         source, storage=descriptor.get("storage"), authorized_keys=authorized_keys,
                     )
             try:
+                if len(data) > MAX_IMAGE_BYTES:
+                    raise WorkspaceError("图片超过 10MB 限制")
                 content_type, width, height = read_document_image_dimensions(data)
-                if include_visual_content and content_type not in SUPPORTED_CHAT_IMAGE_TYPES:
-                    data, content_type = await asyncio.to_thread(model_image_bytes, data, content_type)
-                    _type, width, height = read_document_image_dimensions(data)
+                if include_visual_content:
+                    data, content_type = await image_delivery.inline(data, content_type)
             except DocumentImageTransformError as exc:
                 raise WorkspaceError(str(exc)) from exc
-            return data, content_type, width, height
+            return data, content_type, width, height, ""
 
         visual_items: list[dict[str, Any]] = []
         viewed_items: list[dict[str, Any]] = []
@@ -5585,10 +5640,7 @@ def _build_editor_graph(
                 else:
                     errors.append({"index": descriptor["index"], "kind": descriptor["kind"], "error": "图片读取失败"})
                 continue
-            data, content_type, width, height = loaded
-            if len(data) > MAX_IMAGE_BYTES:
-                errors.append({"index": descriptor["index"], "kind": descriptor["kind"], "error": "图片超过 10MB 限制"})
-                continue
+            data, content_type, width, height, url = loaded
             descriptor["width"] = width or descriptor.get("width")
             descriptor["height"] = height or descriptor.get("height")
             viewed_item = {key: descriptor.get(key) for key in ("index", "kind", "label", "width", "height")}
@@ -5618,6 +5670,7 @@ def _build_editor_graph(
                     "label": descriptor["label"],
                     "data": data,
                     "content_type": content_type,
+                    "url": url,
                 })
         if not viewed_items and page_metadata is None:
             return tool_error(tool_name, WorkspaceError(errors[0]["error"] if errors else "图片读取失败"))
@@ -8294,11 +8347,12 @@ def _build_editor_graph(
         first_progress_seconds: float | None = None
         stream_turn = _stream_model_turn_with_retry(
             model_with_tools,
-            outgoing,
+            image_delivery.replace_urls(list(outgoing)),
             writer,
             turn=turn,
             on_retry=reset_interrupted_turn,
             terminal_ready=lambda: recovered_write_call,
+            recover_image_urls=image_delivery.recover,
             model_call_tracker_factory=(
                 lambda: ModelCallTracker(
                     model_id=model_id,
@@ -8719,6 +8773,7 @@ def _build_editor_graph(
         runtime_base = list(state.get("runtime_messages") or state["messages"])
         audit_replacements: list[BaseMessage] = []
         if reads_visuals:
+            image_delivery.release()
             runtime_base = _release_tool_image_pixels(runtime_base)
             audit_replacements = [
                 released for original, released in zip(state["messages"], _release_tool_image_pixels(state["messages"]))
@@ -9037,21 +9092,7 @@ def _build_editor_graph(
             ]
             for item in visual_batches:
                 visual_content.append({"type": "text", "text": f"图片 {item['index']}：{item['label']}"})
-                encoded = base64.b64encode(item["data"]).decode("ascii")
-                if provider_type == ProviderType.ANTHROPIC.value:
-                    visual_content.append({
-                        "type": "image",
-                        "source": {
-                            "type": "base64",
-                            "media_type": item["content_type"],
-                            "data": encoded,
-                        },
-                    })
-                else:
-                    visual_content.append({
-                        "type": "image_url",
-                        "image_url": {"url": f"data:{item['content_type']};base64,{encoded}"},
-                    })
+                visual_content.append(image_delivery.block(item["data"], item["content_type"], url=item["url"]))
             bound_messages.append(
                 HumanMessage(
                     content=visual_content,
@@ -9113,6 +9154,8 @@ async def run_agent_loop(
     image_generation_context: Dict[str, Any] | None = None,
     model_is_multimodal: bool = False,
     provider_type: str = "openai_compatible",
+    provider_base_url: str = "",
+    image_delivery_mode: ImageDeliveryMode = "auto",
     article_typography_settings: Dict[str, Any] | None = None,
     prompt_cache_enabled: bool = False,
     tool_protocol: str | None = None,
@@ -9295,6 +9338,8 @@ async def run_agent_loop(
         image_generation_context=image_generation_context,
         model_is_multimodal=model_is_multimodal,
         provider_type=provider_type,
+        provider_base_url=provider_base_url,
+        image_delivery_mode=image_delivery_mode,
         system_message_factory=current_system_message,
         selected_elements_factory=resolve_active_selected_elements,
         runtime_context_factory=current_runtime_context if stable_prefix else None,

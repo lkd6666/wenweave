@@ -94,7 +94,26 @@ html {
   background: var(--app-scrollbar-thumb-hover);
 }
 
-/* Prevent tall modals from clipping header/footer on short desktop screens (1280x720 / 1366x768) */
+/* Vertically center modals (including confirm dialogs) and prevent tall modals from clipping on short screens */
+.ant-modal-wrap {
+  display: flex;
+  flex-direction: column;
+  padding: 24px 16px;
+}
+
+.ant-modal-wrap::before {
+  display: none !important;
+}
+
+.ant-modal-wrap > .ant-modal {
+  top: 0 !important;
+  margin: auto !important;
+  padding-bottom: 0 !important;
+  flex-shrink: 0;
+  max-width: 100%;
+  text-align: start;
+}
+
 .ant-modal-wrap .ant-modal .ant-modal-content {
   display: flex;
   flex-direction: column;
@@ -104,6 +123,25 @@ html {
 .ant-modal-wrap .ant-modal .ant-modal-body {
   overflow-y: auto;
   min-height: 0;
+}
+
+@media (max-width: 991px) {
+  .ant-modal-wrap {
+    padding: max(12px, env(safe-area-inset-top)) 8px max(12px, env(safe-area-inset-bottom));
+  }
+
+  .ant-modal-wrap > .ant-modal.ant-modal-confirm {
+    width: min(416px, calc(100vw - 32px)) !important;
+  }
+
+  .ant-modal-wrap > .ant-modal:not(.theme-gallery-modal) .ant-modal-content,
+  .ant-modal-wrap > .ant-modal:not(.theme-gallery-modal) .ant-modal-container {
+    max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  }
+
+  .ant-modal-wrap:has(> .theme-gallery-modal) {
+    padding: 0;
+  }
 }
 
 /* Global reduced-motion coverage */

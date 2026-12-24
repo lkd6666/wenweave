@@ -32,10 +32,17 @@ export const appMessage: MessageInstance = new Proxy({} as MessageInstance, {
   },
 })
 
+const MODAL_DIALOG_METHODS = new Set(['confirm', 'info', 'success', 'error', 'warning'])
+
 export const appModal: ModalApi = new Proxy({} as ModalApi, {
   get(_target, prop) {
     const value = Reflect.get(modalInstance, prop, modalInstance)
-    return typeof value === 'function' ? value.bind(modalInstance) : value
+    if (typeof value !== 'function') return value
+    if (typeof prop === 'string' && MODAL_DIALOG_METHODS.has(prop)) {
+      return (config?: Record<string, unknown>) =>
+        value.call(modalInstance, config && typeof config === 'object' ? { centered: true, ...config } : config)
+    }
+    return value.bind(modalInstance)
   },
 })
 

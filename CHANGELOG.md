@@ -4,7 +4,7 @@
 
 ### 全局主题、样式与性能基座
 
-- 引入 Ant Design `<App>` 反馈上下文桥接（`appMessage` / `appModal` / `appNotification`），统一深色模式下的全局提示与确认弹窗配色；在首页入口加入同步主题初始化脚本，消除深色模式首屏白闪。
+- 引入 Ant Design `<App>` 反馈上下文桥接（`appMessage` / `appModal` / `appNotification`），统一深色模式下的全局提示与确认弹窗配色并默认居中显示；在首页入口加入同步主题初始化脚本，消除深色模式首屏白闪。
 - 清理 1,269 行遗留零引用样式，新增模块化增强样式层，补全全局 `:focus-visible`、统一细滚动条、长弹窗视口内滚动与 `prefers-reduced-motion` 支持，并提升次要文本对比度。
 - 将 `ViewportFitGuide` 中的全子树 `MutationObserver` 替换为精准 `ResizeObserver`，消除 AI 流式输出期间高频同步回流；修正顶部用户菜单按钮语义及公开分享页标题覆写问题。
 

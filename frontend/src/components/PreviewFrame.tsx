@@ -98,6 +98,52 @@ interface PreviewFrameProps {
   onSaveShortcut?: () => void
 }
 
+interface SelectedImageFormatState {
+  width: '100%' | '75%' | '50%' | null
+  align: 'left' | 'center' | 'right' | null
+  rounded: boolean
+}
+
+function readSelectedImageFormat(img: HTMLImageElement): SelectedImageFormatState {
+  const view = img.ownerDocument?.defaultView
+  const computed = view ? view.getComputedStyle(img) : null
+
+  const inlineWidth = img.style.width.trim()
+  let width: SelectedImageFormatState['width'] =
+    inlineWidth === '100%' || inlineWidth === '75%' || inlineWidth === '50%' ? inlineWidth : null
+  if (!width && img.parentElement) {
+    const parentComputed = view ? view.getComputedStyle(img.parentElement) : null
+    const padL = parseFloat(parentComputed?.paddingLeft || '0') || 0
+    const padR = parseFloat(parentComputed?.paddingRight || '0') || 0
+    const parentInnerWidth = img.parentElement.clientWidth - padL - padR
+    const imgWidth = img.getBoundingClientRect().width
+    if (parentInnerWidth > 0 && imgWidth > 0) {
+      const ratio = imgWidth / parentInnerWidth
+      if (ratio >= 0.96) width = '100%'
+      else if (ratio >= 0.72 && ratio <= 0.78) width = '75%'
+      else if (ratio >= 0.47 && ratio <= 0.53) width = '50%'
+    }
+  }
+
+  let align: SelectedImageFormatState['align'] = null
+  const ml = img.style.marginLeft.trim()
+  const mr = img.style.marginRight.trim()
+  if (ml === 'auto' && mr === 'auto') align = 'center'
+  else if (ml === 'auto' && (mr === '0px' || mr === '0')) align = 'right'
+  else if ((ml === '0px' || ml === '0') && mr === 'auto') align = 'left'
+  else if (img.parentElement && view) {
+    const ta = view.getComputedStyle(img.parentElement).textAlign
+    if (ta === 'center') align = 'center'
+    else if (ta === 'right' || ta === 'end') align = 'right'
+    else if (ta === 'left' || ta === 'start') align = 'left'
+  }
+
+  const rawRadius = img.style.borderRadius.trim() || computed?.borderTopLeftRadius || computed?.borderRadius || ''
+  const rounded = (parseFloat(rawRadius) || 0) > 0
+
+  return { width, align, rounded }
+}
+
 const EMPTY_PREVIEW_HTML = '<p style="color:#999;text-align:center;margin-top:40px;">暂无内容，可通过对话让 AI 生成排版</p>'
 const MAX_EDIT_HISTORY_ENTRIES = 100
 const ACCEPTED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif', 'image/bmp'])
@@ -389,6 +435,9 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
   const contentHeightRef = useRef(240)
   const textSelectionRangeRef = useRef<Range | null>(null)
   const pendingTextFormatRangeRef = useRef<Range | null>(null)
+  const textColorPickerOpenRef = useRef(false)
+  const textColorUndoSnapshotRef = useRef<string | null>(null)
+  const blockColorUndoSnapshotRef = useRef<string | null>(null)
   const textToolbarTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const textToolbarBasePositionRef = useRef({ top: 0, left: 0 })
   const textToolbarOffsetRef = useRef({ top: 0, left: 0 })
@@ -449,6 +498,7 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
   const [canUndoState, setCanUndoState] = useState(false)
   const [canRedoState, setCanRedoState] = useState(false)
   const [hasSelectedImageState, setHasSelectedImageState] = useState(false)
+  const [selectedImageFormat, setSelectedImageFormat] = useState<SelectedImageFormatState | null>(null)
   const [imageToolbarAnchor, setImageToolbarAnchor] = useState<{ top: number; left: number; maxWidth: number } | null>(null)
 
   modeRef.current = mode
@@ -1898,10 +1948,11 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
     const document = iframeRef.current?.contentDocument
     const selection = document?.defaultView?.getSelection()
     if (!selection?.rangeCount || selection.isCollapsed) {
-      // Opening a mobile formatting drawer moves focus out of the iframe. Keep
-      // the last real text range until that drawer is closed so its controls
-      // still act on the selected text.
+      // Opening a mobile formatting drawer, ColorPicker popover, or typing in a
+      // toolbar numeric input moves focus out of the iframe. Keep the last real
+      // text range until that control finishes so it still acts on the selection.
       if (compactRef.current && mobileEditorPanelRef.current === 'text-style' && textSelectionRangeRef.current) return
+      if ((textColorPickerOpenRef.current || Boolean(textToolbarRef.current?.contains(window.document.activeElement))) && (pendingTextFormatRangeRef.current || textSelectionRangeRef.current)) return
       if (textToolbarTimerRef.current) clearTimeout(textToolbarTimerRef.current)
       textToolbarTimerRef.current = null
       textSelectionRangeRef.current = null
@@ -1955,7 +2006,7 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
     ) event.preventDefault()
   }
 
-  const preserveTextSelectionForFormatter = (event: { preventDefault: () => void }) => {
+  const preserveTextSelectionForFormatter = (event: { target: EventTarget | null; preventDefault: () => void }) => {
     const document = iframeRef.current?.contentDocument
     const body = document?.body
     const selection = document?.defaultView?.getSelection()
@@ -1970,9 +2021,13 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
     const savedRange = range.cloneRange()
     textSelectionRangeRef.current = savedRange
     pendingTextFormatRangeRef.current = savedRange.cloneRange()
-    // Formatting controls live outside the iframe. Avoid letting their focus
-    // collapse the article selection before ColorPicker emits its final value.
-    event.preventDefault()
+    // Formatting controls live outside the iframe. Avoid letting button/trigger
+    // focus collapse the article selection, while still allowing text/number
+    // inputs inside the toolbar to receive keyboard focus.
+    const target = event.target instanceof HTMLElement ? event.target : null
+    if (!target?.closest('input, textarea')) {
+      event.preventDefault()
+    }
   }
 
   const applyTextCommand = (command: string, value?: string) => {
@@ -2035,6 +2090,185 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
     window.requestAnimationFrame(updateTextToolbar)
   }
 
+  const commitPendingTextColor = () => {
+    const body = iframeRef.current?.contentDocument?.body
+    const snapshot = textColorUndoSnapshotRef.current
+    textColorUndoSnapshotRef.current = null
+    if (!body || snapshot === null) return
+    if (serialiseBody(body) === snapshot) return
+    recordEditChange(snapshot)
+    emitCurrentHtmlChange()
+    syncHeight()
+  }
+
+  const applyTextColor = (color: string, commit: boolean) => {
+    if (modeRef.current !== 'edit' || !color) return
+    const document = iframeRef.current?.contentDocument
+    const body = document?.body
+    const range = pendingTextFormatRangeRef.current ?? textSelectionRangeRef.current
+    if (!document || !body || !range || range.collapsed || !body.contains(range.commonAncestorContainer)) {
+      if (commit) commitPendingTextColor()
+      return
+    }
+    if (textColorUndoSnapshotRef.current === null) {
+      textColorUndoSnapshotRef.current = serialiseBody(body)
+    }
+
+    const applyColorToDescendants = (root: ParentNode) => {
+      root.querySelectorAll<HTMLElement>('[style], a, font').forEach((el) => {
+        if (el.tagName === 'FONT') el.removeAttribute('color')
+        if (el.tagName === 'A' || el.style.color) el.style.color = color
+      })
+    }
+
+    const ancestor = range.commonAncestorContainer
+    const directSpan = ancestor.nodeType === Node.ELEMENT_NODE && (ancestor as HTMLElement).tagName === 'SPAN'
+      ? (ancestor as HTMLElement)
+      : ancestor.nodeType === Node.TEXT_NODE && ancestor.parentElement?.tagName === 'SPAN'
+        ? ancestor.parentElement
+        : null
+
+    let nextRange: Range | null = null
+    if (
+      directSpan
+      && body.contains(directSpan)
+      && directSpan.style.length === 1
+      && Boolean(directSpan.style.color)
+      && range.toString() === (directSpan.textContent ?? '')
+    ) {
+      directSpan.style.color = color
+      applyColorToDescendants(directSpan)
+      nextRange = document.createRange()
+      nextRange.selectNodeContents(directSpan)
+    } else {
+      const startBlock = (range.startContainer.nodeType === Node.ELEMENT_NODE
+        ? (range.startContainer as HTMLElement)
+        : range.startContainer.parentElement)?.closest<HTMLElement>(BLOCK_SELECTOR)
+      const endBlock = (range.endContainer.nodeType === Node.ELEMENT_NODE
+        ? (range.endContainer as HTMLElement)
+        : range.endContainer.parentElement)?.closest<HTMLElement>(BLOCK_SELECTOR)
+
+      if (startBlock && endBlock && startBlock === endBlock) {
+        const fragment = range.extractContents()
+        applyColorToDescendants(fragment)
+        const onlyEl = fragment.childNodes.length === 1 && fragment.firstChild?.nodeType === Node.ELEMENT_NODE
+          ? (fragment.firstChild as HTMLElement)
+          : null
+        let targetNode: HTMLElement
+        if (onlyEl && onlyEl.tagName === 'SPAN' && onlyEl.style.length <= 1 && (!onlyEl.style.length || Boolean(onlyEl.style.color))) {
+          onlyEl.style.color = color
+          targetNode = onlyEl
+        } else {
+          const span = document.createElement('span')
+          span.style.color = color
+          span.append(fragment)
+          targetNode = span
+        }
+        range.insertNode(targetNode)
+        nextRange = document.createRange()
+        nextRange.selectNodeContents(targetNode)
+      } else {
+        const walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT)
+        const textNodes: Text[] = []
+        let current = walker.nextNode()
+        while (current) {
+          if (current.nodeType === Node.TEXT_NODE && range.intersectsNode(current) && (current.nodeValue ?? '').length > 0) {
+            textNodes.push(current as Text)
+          }
+          current = walker.nextNode()
+        }
+        const coloredNodes: Node[] = []
+        for (const textNode of textNodes) {
+          const rawLength = textNode.nodeValue?.length ?? 0
+          const startOffset = textNode === range.startContainer ? range.startOffset : 0
+          const endOffset = textNode === range.endContainer ? range.endOffset : rawLength
+          if (endOffset <= startOffset) continue
+          const sliceText = (textNode.nodeValue ?? '').slice(startOffset, endOffset)
+          if (!sliceText.trim() && textNodes.length > 1) continue
+          const parent = textNode.parentElement
+          if (
+            startOffset === 0
+            && endOffset === rawLength
+            && parent
+            && parent.tagName === 'SPAN'
+            && parent.childNodes.length === 1
+            && parent.style.length === 1
+            && Boolean(parent.style.color)
+          ) {
+            parent.style.color = color
+            coloredNodes.push(parent)
+            continue
+          }
+          const subRange = document.createRange()
+          subRange.setStart(textNode, startOffset)
+          subRange.setEnd(textNode, endOffset)
+          const span = document.createElement('span')
+          span.style.color = color
+          span.append(subRange.extractContents())
+          subRange.insertNode(span)
+          const link = span.closest('a')
+          if (link && body.contains(link) && range.intersectsNode(link)) {
+            link.style.color = color
+          }
+          coloredNodes.push(span)
+        }
+        if (coloredNodes.length > 0) {
+          nextRange = document.createRange()
+          nextRange.setStartBefore(coloredNodes[0])
+          nextRange.setEndAfter(coloredNodes[coloredNodes.length - 1])
+        }
+      }
+    }
+
+    if (nextRange) {
+      const cloned = nextRange.cloneRange()
+      textSelectionRangeRef.current = cloned
+      pendingTextFormatRangeRef.current = cloned.cloneRange()
+      const selection = document.defaultView?.getSelection()
+      selection?.removeAllRanges()
+      selection?.addRange(nextRange)
+    }
+
+    if (commit) {
+      commitPendingTextColor()
+    }
+  }
+
+  const commitPendingBlockColor = () => {
+    const body = iframeRef.current?.contentDocument?.body
+    const snapshot = blockColorUndoSnapshotRef.current
+    blockColorUndoSnapshotRef.current = null
+    if (!body || snapshot === null) return
+    if (serialiseBody(body) === snapshot) return
+    recordEditChange(snapshot)
+    emitCurrentHtmlChange()
+    syncHeight()
+  }
+
+  const previewSelectedBlockColor = (property: 'color' | 'background-color', value: string, commit: boolean) => {
+    if (modeRef.current !== 'edit') return
+    const body = iframeRef.current?.contentDocument?.body
+    if (!body) return
+    const blocks = selectedBlocks(body)
+    if (blocks.length === 0) return
+    if (blockColorUndoSnapshotRef.current === null) {
+      blockColorUndoSnapshotRef.current = serialiseBody(body)
+    }
+    blocks.forEach((block) => {
+      block.style.setProperty(property, value)
+      if (property === 'color') {
+        block.querySelectorAll<HTMLElement>('[style], a, font').forEach((el) => {
+          if (el.tagName === 'FONT') el.removeAttribute('color')
+          if (el.tagName === 'A' || el.style.color) el.style.color = value
+        })
+      }
+    })
+    if (commit) {
+      commitPendingBlockColor()
+      setBlockSelection(blocks)
+    }
+  }
+
   const applyTextStyle = (property: 'fontFamily' | 'fontSize' | 'letterSpacing', value: string) => {
     if (modeRef.current !== 'edit') return
     const document = iframeRef.current?.contentDocument
@@ -2071,6 +2305,7 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
     if (!image || !body || !body.contains(image) || modeRef.current !== 'edit') return
     const previousHtml = serialiseBodyForDraft(body)
     mutate(image)
+    setSelectedImageFormat(readSelectedImageFormat(image))
     recordEditChange(previousHtml)
     emitCurrentHtmlChange()
     syncHeight()
@@ -2083,6 +2318,7 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
 
   const removeImageAction = () => {
     setHasSelectedImageState(false)
+    setSelectedImageFormat(null)
     activeImageRef.current?.classList.remove('ai-preview-image-selected')
     imageActionRef.current?.remove()
     imageActionRef.current = null
@@ -2215,6 +2451,7 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
     image.classList.add('ai-preview-image-selected')
     activeImageRef.current = image
     setHasSelectedImageState(true)
+    setSelectedImageFormat(readSelectedImageFormat(image))
     imageActionRef.current = actions
     const sourceUrl = image.getAttribute('src')?.trim() || ''
     const imageIndex = Array.from(document.body.querySelectorAll('img')).indexOf(image)
@@ -3247,7 +3484,7 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
       </label>
       <label className="preview-block-style-field preview-block-style-field-color">
         <span>文字</span>
-        <ColorPicker aria-label="块文字颜色" size="small" value={blockStyle.color ?? undefined} onChangeComplete={(color) => applySelectedBlockStyle('color', color.toHexString())} />
+        <ColorPicker aria-label="块文字颜色" size="small" value={blockStyle.color ?? undefined} onOpenChange={(open) => { if (!open) commitPendingBlockColor() }} onChange={(color) => previewSelectedBlockColor('color', color.toHexString(), false)} onChangeComplete={(color) => previewSelectedBlockColor('color', color.toHexString(), true)} />
       </label>
       <label className="preview-block-style-field">
         <span>行距</span>
@@ -3260,7 +3497,7 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
       <div className="preview-block-style-divider" />
       <label className="preview-block-style-field preview-block-style-field-color">
         <span>底色</span>
-        <ColorPicker aria-label="块背景颜色" size="small" value={blockStyle.background ?? undefined} onChangeComplete={(color) => applySelectedBlockStyle('background-color', color.toHexString())} />
+        <ColorPicker aria-label="块背景颜色" size="small" value={blockStyle.background ?? undefined} onOpenChange={(open) => { if (!open) commitPendingBlockColor() }} onChange={(color) => previewSelectedBlockColor('background-color', color.toHexString(), false)} onChangeComplete={(color) => previewSelectedBlockColor('background-color', color.toHexString(), true)} />
       </label>
       <label className="preview-block-style-field">
         <span>内距</span>
@@ -3323,7 +3560,25 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
         <label className="preview-text-toolbar-field preview-text-toolbar-field-color">
           <span>颜色</span>
           <span onMouseDownCapture={preserveTextSelectionForFormatter}>
-            <ColorPicker aria-label="文字颜色" size="small" value={textToolbarColor ?? undefined} onChangeComplete={(color) => { setTextToolbarColor(color.toHexString()); applyTextCommand('foreColor', color.toHexString()) }} />
+            <ColorPicker
+              aria-label="文字颜色"
+              size="small"
+              value={textToolbarColor ?? undefined}
+              onOpenChange={(open) => {
+                textColorPickerOpenRef.current = open
+                if (!open) commitPendingTextColor()
+              }}
+              onChange={(color) => {
+                const hex = color.toHexString()
+                setTextToolbarColor(hex)
+                applyTextColor(hex, false)
+              }}
+              onChangeComplete={(color) => {
+                const hex = color.toHexString()
+                setTextToolbarColor(hex)
+                applyTextColor(hex, true)
+              }}
+            />
           </span>
           {textToolbarColor === null && <span className="preview-text-toolbar-mixed-value">混合</span>}
         </label>
@@ -3387,21 +3642,39 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
             maxWidth: imageToolbarAnchor.maxWidth,
           } : undefined}
         >
-          <span style={{ fontSize: 12, color: 'var(--app-text-secondary)', marginRight: 4 }}>宽度</span>
+          <span style={{ fontSize: 12, color: 'var(--app-text-secondary)', marginRight: 2 }}>宽度</span>
           {(['100%', '75%', '50%'] as const).map((w) => (
             <Button
               key={w}
               size="small"
               type="text"
+              className={selectedImageFormat?.width === w ? 'is-active' : undefined}
+              aria-pressed={selectedImageFormat?.width === w}
               onClick={() => applySelectedImageStyle((img) => { img.style.width = w; img.style.maxWidth = '100%'; img.style.height = 'auto' })}
             >
               {w}
             </Button>
           ))}
-          <Tooltip title="左对齐"><Button size="small" type="text" icon={<AlignLeftOutlined />} onClick={() => applySelectedImageStyle((img) => { img.style.display = 'block'; img.style.marginLeft = '0'; img.style.marginRight = 'auto' })} /></Tooltip>
-          <Tooltip title="居中"><Button size="small" type="text" icon={<AlignCenterOutlined />} onClick={() => applySelectedImageStyle((img) => { img.style.display = 'block'; img.style.marginLeft = 'auto'; img.style.marginRight = 'auto' })} /></Tooltip>
-          <Tooltip title="右对齐"><Button size="small" type="text" icon={<AlignRightOutlined />} onClick={() => applySelectedImageStyle((img) => { img.style.display = 'block'; img.style.marginLeft = 'auto'; img.style.marginRight = '0' })} /></Tooltip>
-          <Tooltip title="圆角 8px"><Button size="small" type="text" onClick={() => applySelectedImageStyle((img) => { img.style.borderRadius = img.style.borderRadius === '8px' ? '0px' : '8px' })}>圆角</Button></Tooltip>
+          <span className="preview-image-floating-toolbar-sep" aria-hidden="true" />
+          <Tooltip title="左对齐"><Button size="small" type="text" className={selectedImageFormat?.align === 'left' ? 'is-active' : undefined} aria-pressed={selectedImageFormat?.align === 'left'} aria-label="图片左对齐" icon={<AlignLeftOutlined />} onClick={() => applySelectedImageStyle((img) => { img.style.display = 'block'; img.style.marginLeft = '0'; img.style.marginRight = 'auto' })} /></Tooltip>
+          <Tooltip title="居中"><Button size="small" type="text" className={selectedImageFormat?.align === 'center' ? 'is-active' : undefined} aria-pressed={selectedImageFormat?.align === 'center'} aria-label="图片居中" icon={<AlignCenterOutlined />} onClick={() => applySelectedImageStyle((img) => { img.style.display = 'block'; img.style.marginLeft = 'auto'; img.style.marginRight = 'auto' })} /></Tooltip>
+          <Tooltip title="右对齐"><Button size="small" type="text" className={selectedImageFormat?.align === 'right' ? 'is-active' : undefined} aria-pressed={selectedImageFormat?.align === 'right'} aria-label="图片右对齐" icon={<AlignRightOutlined />} onClick={() => applySelectedImageStyle((img) => { img.style.display = 'block'; img.style.marginLeft = 'auto'; img.style.marginRight = '0' })} /></Tooltip>
+          <span className="preview-image-floating-toolbar-sep" aria-hidden="true" />
+          <Tooltip title={selectedImageFormat?.rounded ? '取消圆角' : '圆角 8px'}>
+            <Button
+              size="small"
+              type="text"
+              className={selectedImageFormat?.rounded ? 'is-active' : undefined}
+              aria-pressed={Boolean(selectedImageFormat?.rounded)}
+              onClick={() => applySelectedImageStyle((img) => {
+                const isRounded = readSelectedImageFormat(img).rounded
+                img.style.borderRadius = isRounded ? '0px' : '8px'
+              })}
+            >
+              圆角
+            </Button>
+          </Tooltip>
+          <span className="preview-image-floating-toolbar-sep" aria-hidden="true" />
           <Button size="small" type="text" onClick={openImagePickerForReplacement}>替换</Button>
           <Button size="small" type="text" onClick={() => { if (activeImageRef.current) openImageCrop(activeImageRef.current) }}>裁剪</Button>
           <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => { if (activeImageRef.current) deleteImage(activeImageRef.current) }} />

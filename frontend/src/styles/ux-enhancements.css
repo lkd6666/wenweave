@@ -329,12 +329,31 @@ html[data-theme='dark'] .wb-cache-read-value {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 3px;
   padding: 4px 8px;
   border-radius: 8px;
   border: 1px solid var(--app-border);
   background: var(--app-surface-raised);
   box-shadow: 0 6px 18px var(--app-shadow);
+}
+
+.preview-image-floating-toolbar-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: var(--app-border-subtle);
+  flex: 0 0 auto;
+}
+
+.preview-image-floating-toolbar .ant-btn.is-active {
+  color: var(--app-primary, #1677ff);
+  background: color-mix(in srgb, var(--app-primary, #1677ff) 14%, transparent);
+  font-weight: 600;
+}
+
+.preview-image-floating-toolbar .ant-btn.is-active:hover {
+  color: var(--app-primary, #1677ff) !important;
+  background: color-mix(in srgb, var(--app-primary, #1677ff) 20%, transparent) !important;
 }
 
 /* =========================================================

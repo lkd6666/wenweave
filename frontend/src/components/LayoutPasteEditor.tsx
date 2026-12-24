@@ -1,5 +1,7 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { Alert } from 'antd'
 import { MAX_LAYOUT_PASTE_BYTES, plainTextLayoutHtml, sanitizeLayoutPasteHtml } from '../utils/layoutPasteHtml'
+import './ResourcePanelsPolish.css'
 
 interface Props {
   value: string
@@ -16,16 +18,25 @@ body:empty:before{content:'复制文章后粘贴，直接显示排版；也可�
 article,section,div,figure,blockquote,img,svg,table{max-width:100%}p{margin:0 0 1em}table{border-collapse:collapse}a{cursor:text}
 </style></head><body contenteditable="true" role="textbox" aria-label="参考原文" aria-multiline="true"></body></html>`
 
+function containsExternalImageUrl(html: string): boolean {
+  if (!html) return false
+  return /(?:src|data-src|data-original|data-actualsrc|xlink:href)\s*=\s*["']\s*https?:\/\//i.test(html)
+    || /url\(\s*["']?\s*https?:\/\//i.test(html)
+}
+
 export default function LayoutPasteEditor({ value, disabled, onChange, onError }: Props) {
   const frameRef = useRef<HTMLIFrameElement>(null)
   const cleanupRef = useRef<(() => void) | null>(null)
   const latestRef = useRef({ value, disabled, onChange, onError })
+  const [focused, setFocused] = useState(false)
+  const [externalImageNotice, setExternalImageNotice] = useState(false)
   latestRef.current = { value, disabled, onChange, onError }
 
   useEffect(() => {
     const body = frameRef.current?.contentDocument?.body
     if (!body) return
     if (body.innerHTML !== value) body.innerHTML = value
+    if (!value) setExternalImageNotice(false)
   }, [value])
 
   useEffect(() => {
@@ -33,6 +44,7 @@ export default function LayoutPasteEditor({ value, disabled, onChange, onError }
     if (!body) return
     body.contentEditable = String(!disabled)
     body.setAttribute('aria-disabled', String(disabled))
+    if (disabled) setFocused(false)
   }, [disabled])
 
   useEffect(() => () => cleanupRef.current?.(), [])
@@ -48,8 +60,15 @@ export default function LayoutPasteEditor({ value, disabled, onChange, onError }
 
     const emit = () => {
       const text = body.innerText ?? body.textContent ?? ''
-      const html = !text.trim() && !body.querySelector('img,svg,table,hr,[style]') ? '' : body.innerHTML
-      latestRef.current.onChange(html, text)
+      const isEmpty = !text.trim() && !body.querySelector('img,svg,table,hr,[style]')
+      if (isEmpty) {
+        // 清除 contenteditable 全选删除后残留的 <br> 或空段落，确保 :empty 占位提示恢复
+        if (body.innerHTML !== '') body.innerHTML = ''
+        setExternalImageNotice(false)
+        latestRef.current.onChange('', '')
+        return
+      }
+      latestRef.current.onChange(body.innerHTML, text)
     }
     const paste = (event: ClipboardEvent) => {
       event.preventDefault()
@@ -62,6 +81,9 @@ export default function LayoutPasteEditor({ value, disabled, onChange, onError }
         return
       }
       const html = rich ? sanitizeLayoutPasteHtml(rich) : plainTextLayoutHtml(text)
+      if (containsExternalImageUrl(html)) {
+        setExternalImageNotice(true)
+      }
       body.focus()
       // execCommand preserves the browser's undo history for rich paste.
       // The Range fallback also supports engines without that editing command.
@@ -90,19 +112,45 @@ export default function LayoutPasteEditor({ value, disabled, onChange, onError }
     const preventNavigation = (event: Event) => {
       if (event.type === 'drop' || (event.target as Element | null)?.closest?.('a')) event.preventDefault()
     }
+    const handleFocus = () => setFocused(true)
+    const handleBlur = () => setFocused(false)
     body.addEventListener('input', emit)
     body.addEventListener('paste', paste)
     body.addEventListener('click', preventNavigation)
     body.addEventListener('drop', preventNavigation)
+    body.addEventListener('focus', handleFocus)
+    body.addEventListener('blur', handleBlur)
     cleanupRef.current = () => {
       body.removeEventListener('input', emit)
       body.removeEventListener('paste', paste)
       body.removeEventListener('click', preventNavigation)
       body.removeEventListener('drop', preventNavigation)
+      body.removeEventListener('focus', handleFocus)
+      body.removeEventListener('blur', handleBlur)
     }
   }
 
-  return <iframe ref={frameRef} className="layout-paste-editor" title="参考原文编辑区"
-    sandbox="allow-same-origin" referrerPolicy="no-referrer" aria-disabled={disabled}
-    srcDoc={EDITOR_DOCUMENT} onLoad={attachEditor} />
+  return (
+    <div className="layout-paste-editor-wrap">
+      <iframe
+        ref={frameRef}
+        className={`layout-paste-editor${focused ? ' is-focused' : ''}`}
+        title="参考原文编辑区"
+        sandbox="allow-same-origin"
+        referrerPolicy="no-referrer"
+        aria-disabled={disabled}
+        srcDoc={EDITOR_DOCUMENT}
+        onLoad={attachEditor}
+      />
+      {externalImageNotice && (
+        <Alert
+          type="info"
+          showIcon
+          closable={{ onClose: () => setExternalImageNotice(false) }}
+          title="粘贴内容包含外部链接图片"
+          description="出于安全策略，编辑区不会直接加载外部图片链接；如需复用这些图片素材，请勾选下方“转存外部图片”后再解析。"
+        />
+      )}
+    </div>
+  )
 }

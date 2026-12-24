@@ -26,7 +26,7 @@ function RouteLoadingFallback() {
     <main className="route-loading" aria-busy="true" aria-label="正在下载页面资源">
       <section className="route-loading-panel">
         <strong>正在加载页面</strong>
-        <Progress percent={100} status="active" showInfo={false} strokeColor="#1677ff" trailColor="#dfe8f7" />
+        <Progress percent={100} status="active" showInfo={false} strokeColor="var(--app-primary, #1677ff)" railColor="var(--app-border-subtle, #dfe8f7)" />
         <span>正在下载前端资源…</span>
       </section>
     </main>

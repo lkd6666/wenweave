@@ -5,7 +5,8 @@ export const SANDBOX_ALLOW_NEW_WINDOW = 'allow-popups allow-popups-to-escape-san
 export const SANDBOX_SAME_ORIGIN_ALLOW_NEW_WINDOW = `allow-same-origin ${SANDBOX_ALLOW_NEW_WINDOW}`
 
 function isSafeLinkHref(href: string): boolean {
-  return Boolean(href.trim()) && !href.startsWith('#') && !DISALLOWED_LINK_PROTOCOL.test(href)
+  const trimmed = href.trim()
+  return Boolean(trimmed) && !trimmed.startsWith('#') && !DISALLOWED_LINK_PROTOCOL.test(trimmed)
 }
 
 export function markLinksToOpenInNewWindow(root: ParentNode): void {

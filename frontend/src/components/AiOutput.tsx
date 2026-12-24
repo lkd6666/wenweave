@@ -1,6 +1,6 @@
 import { DownOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons'
 import { Tag } from 'antd'
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode, UIEvent } from 'react'
 import { FriendlyErrorDetails } from './FriendlyErrorAlert'
 import { formatUserError } from '../utils/userError'
@@ -103,10 +103,24 @@ export function AiThinkingReasoning({
   onScroll?: (event: UIEvent<HTMLDivElement>) => void
 }) {
   const [open, setOpen] = useState(thinking)
+  const userToggledRef = useRef(false)
+  const prevThinkingRef = useRef(thinking)
 
-  useEffect(() => setOpen(thinking), [thinking])
+  useEffect(() => {
+    if (thinking !== prevThinkingRef.current) {
+      prevThinkingRef.current = thinking
+      if (thinking) {
+        userToggledRef.current = false
+        setOpen(true)
+      } else if (!userToggledRef.current) {
+        setOpen(false)
+      }
+    }
+  }, [thinking])
 
   const hasDetail = Boolean(content || fallback)
+  const canToggle = hasDetail || thinking
+  const liveLabel = duration ? `正在思考 · ${duration}` : '正在思考'
   const summary = duration ? `思考了 ${duration}` : '思考过程'
   return (
     <section className={`aicss-thinking-reasoning${thinking ? ' is-thinking' : ''}`}>
@@ -114,12 +128,16 @@ export function AiThinkingReasoning({
         type="button"
         className="aicss-thinking-reasoning-trigger"
         aria-expanded={open}
-        aria-label={thinking ? '正在显示思考过程' : '展开或收起思考过程'}
-        disabled={thinking || !hasDetail}
-        onClick={() => !thinking && hasDetail && setOpen((value) => !value)}
+        aria-label={thinking ? '展开或收起正在生成的思考过程' : '展开或收起思考过程'}
+        disabled={!canToggle}
+        onClick={() => {
+          if (!canToggle) return
+          userToggledRef.current = true
+          setOpen((value) => !value)
+        }}
       >
-        {thinking ? <AiThinkingState /> : <span className="aicss-thinking-summary">{summary}</span>}
-        {!thinking && hasDetail && <DownOutlined className="aicss-disclosure-icon" aria-hidden="true" />}
+        {thinking ? <AiThinkingState label={liveLabel} /> : <span className="aicss-thinking-summary">{summary}</span>}
+        {canToggle && <DownOutlined className="aicss-disclosure-icon" aria-hidden="true" />}
       </button>
       <div className={`aicss-thinking-reasoning-body${open ? ' is-open' : ''}`} aria-hidden={!open}>
         <div className="aicss-thinking-reasoning-inner">
@@ -268,10 +286,16 @@ export function AiCodeBlock({ language, code, children }: { language?: string; c
 }
 
 export function AiTodoList({ items, live = false }: { items: AiTodoItem[]; live?: boolean }) {
-  const [open, setOpen] = useState(true)
   const done = items.filter((item) => item.status === 'done').length
   const active = items.find((item) => item.status === 'in_progress')
   const allDone = items.length > 0 && done === items.length
+  const [open, setOpen] = useState(() => !(allDone && !live))
+  const userToggledRef = useRef(false)
+  useEffect(() => {
+    if (allDone && !live && !userToggledRef.current) {
+      setOpen(false)
+    }
+  }, [allDone, live])
   const progress = items.length ? Math.round((done / items.length) * 100) : 0
   const summary = allDone
     ? '已完成全部任务'
@@ -282,7 +306,7 @@ export function AiTodoList({ items, live = false }: { items: AiTodoItem[]; live?
         : '等待开始'
   return (
     <section className={`aicss-todo-list${live ? ' is-live' : ''}`} aria-label="任务清单" aria-live={live ? 'polite' : 'off'}>
-      <button type="button" className="aicss-todo-head" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+      <button type="button" className="aicss-todo-head" aria-expanded={open} onClick={() => { userToggledRef.current = true; setOpen((value) => !value) }}>
         <span className={`aicss-todo-head-icon${allDone ? ' is-done' : active ? ' is-active' : ''}`} aria-hidden="true">
           {allDone ? <TodoDoneIcon className="aicss-todo-head-state" /> : active ? (
             <span className="aicss-todo-progress" style={{ '--aicss-todo-progress': `${progress}%` } as CSSProperties}>

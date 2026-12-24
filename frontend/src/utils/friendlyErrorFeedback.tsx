@@ -1,5 +1,6 @@
-import { Button, Modal, Tag, message } from 'antd'
+import { Button, Tag } from 'antd'
 import { FriendlyErrorDetails } from '../components/FriendlyErrorAlert'
+import { appMessage, appModal } from '../theme/appFeedback'
 import { formatUserError } from './userError'
 import type { ErrorContextKind } from './userError'
 
@@ -16,7 +17,7 @@ export function showFriendlyErrorModal(error: unknown, options: FriendlyErrorFee
     fallbackTitle: options.title,
     fallbackSummary: options.fallbackSummary,
   })
-  Modal.error({
+  appModal.error({
     title: formatted.title,
     width: 520,
     okText: '知道了',
@@ -41,11 +42,11 @@ export function showFriendlyErrorToast(error: unknown, options: FriendlyErrorFee
     fallbackSummary: options.fallbackSummary,
   })
   if (!formatted.rawDetail) {
-    message.error(formatted.summary, options.duration ?? 4)
+    appMessage.error(formatted.summary, options.duration ?? 4)
     return
   }
   const key = `friendly-err-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-  message.error({
+  appMessage.error({
     key,
     duration: options.duration ?? 6,
     content: (
@@ -56,7 +57,7 @@ export function showFriendlyErrorToast(error: unknown, options: FriendlyErrorFee
           size="small"
           className="friendly-error-toast-btn"
           onClick={() => {
-            message.destroy(key)
+            appMessage.destroy(key)
             showFriendlyErrorModal(error, options)
           }}
         >

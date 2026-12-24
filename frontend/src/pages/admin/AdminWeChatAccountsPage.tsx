@@ -5,6 +5,7 @@ import {
   Alert,
   Button,
   Card,
+  Empty,
   Form,
   Grid,
   Input,
@@ -12,12 +13,12 @@ import {
   Popconfirm,
   Select,
   Space,
+  Spin,
   Switch,
   Table,
   Tag,
   Tooltip,
   Typography,
-  message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { ApiOutlined, DeleteOutlined, EditOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons'
@@ -25,6 +26,7 @@ import { ApiError } from '../../api/client'
 import { wechatAccountsApi } from '../../api/wechatAccounts'
 import { userGroupsApi } from '../../api/userGroups'
 import { usersApi } from '../../api/users'
+import { appMessage } from '../../theme/appFeedback'
 import type { User, UserGroup, WeChatAccount } from '../../types'
 
 const { Title, Text } = Typography
@@ -54,7 +56,7 @@ export default function AdminWeChatAccountsPage() {
       setUsers(userItems.filter((user) => user.role === 'user'))
       setGroups(groupItems)
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '加载公众号账号失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载公众号账号失败')
     } finally {
       setLoading(false)
     }
@@ -100,15 +102,15 @@ export default function AdminWeChatAccountsPage() {
       }
       if (editing) {
         await wechatAccountsApi.update(editing.id, payload)
-        message.success('公众号账号已更新')
+        appMessage.success('公众号账号已更新')
       } else {
         await wechatAccountsApi.create(payload as { name: string; app_id: string; app_secret: string; allowed_user_ids: number[]; allowed_group_ids: number[]; is_active: boolean })
-        message.success('公众号账号已创建')
+        appMessage.success('公众号账号已创建')
       }
       setModalOpen(false)
       await load()
     } catch (err) {
-      if (err instanceof ApiError) message.error(String(err.detail))
+      if (err instanceof ApiError) appMessage.error(String(err.detail))
     } finally {
       setSaving(false)
     }
@@ -118,10 +120,10 @@ export default function AdminWeChatAccountsPage() {
     setTestingId(account.id)
     try {
       const result = await wechatAccountsApi.test(account.id)
-      if (result.success) message.success(result.message)
+      if (result.success) appMessage.success(result.message)
       else showFriendlyErrorModal(result.message, { context: 'wechat', title: '公众号连接测试失败' })
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '连接测试请求失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '连接测试请求失败')
     } finally {
       setTestingId(null)
     }
@@ -130,10 +132,10 @@ export default function AdminWeChatAccountsPage() {
   const remove = async (account: WeChatAccount) => {
     try {
       await wechatAccountsApi.remove(account.id)
-      message.success('公众号账号已删除')
+      appMessage.success('公众号账号已删除')
       await load()
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '删除公众号账号失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '删除公众号账号失败')
     }
   }
 
@@ -166,7 +168,7 @@ export default function AdminWeChatAccountsPage() {
         <Title level={4} style={{ margin: 0 }}>公众号账号</Title>
         <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新增公众号</Button>
       </div>
-      <Card loading={loading}>
+      <Card>
         <Alert
           type="info"
           showIcon
@@ -174,17 +176,32 @@ export default function AdminWeChatAccountsPage() {
           message="凭据仅加密保存在服务器。请在公众号后台将部署服务器的公网出口 IP 加入 API IP 白名单；管理员始终可推送，普通用户可按用户或用户组授权。"
         />
         {isCompact ? (
-          <div className="responsive-card-list" aria-label="公众号账号列表">
-            {accounts.map((account) => (
-              <article className="responsive-data-card" key={account.id}>
-                <div className="responsive-data-card-heading"><strong>{account.name}</strong><Tag color={account.is_active ? 'green' : 'default'}>{account.is_active ? '启用' : '已停用'}</Tag></div>
-                <div className="responsive-data-card-secondary">AppID：{account.app_id}</div>
-                <Text type="secondary">授权范围：{account.allowed_user_ids.length} 人，{account.allowed_group_ids.length} 组</Text>
-                <div className="responsive-data-card-actions">{actions(account)}</div>
-              </article>
-            ))}
-          </div>
-        ) : <Table rowKey="id" columns={columns} dataSource={accounts} pagination={false} />}
+          <Spin spinning={loading}>
+            {accounts.length === 0 ? (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无公众号账号" />
+            ) : (
+              <div className="responsive-card-list" aria-label="公众号账号列表">
+                {accounts.map((account) => (
+                  <article className="responsive-data-card" key={account.id}>
+                    <div className="responsive-data-card-heading"><strong>{account.name}</strong><Tag color={account.is_active ? 'green' : 'default'}>{account.is_active ? '启用' : '已停用'}</Tag></div>
+                    <div className="responsive-data-card-secondary">AppID：{account.app_id}</div>
+                    <Text type="secondary">授权范围：{account.allowed_user_ids.length} 人，{account.allowed_group_ids.length} 组</Text>
+                    <div className="responsive-data-card-actions">{actions(account)}</div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </Spin>
+        ) : (
+          <Table
+            rowKey="id"
+            columns={columns}
+            dataSource={accounts}
+            loading={loading}
+            pagination={false}
+            scroll={{ x: 'max-content' }}
+          />
+        )}
       </Card>
       <Modal
         title={editing ? `编辑公众号：${editing.name}` : '新增公众号'}

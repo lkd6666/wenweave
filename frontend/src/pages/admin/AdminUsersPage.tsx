@@ -3,6 +3,7 @@ import { formatBeijingTime } from '../../utils/beijingTime'
 import {
   Button,
   Card,
+  Empty,
   Form,
   Grid,
   Input,
@@ -10,17 +11,18 @@ import {
   Popconfirm,
   Select,
   Space,
+  Spin,
   Switch,
   Table,
   Tag,
   Typography,
-  message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { PlusOutlined } from '@ant-design/icons'
 import { usersApi } from '../../api/users'
 import { ApiError } from '../../api/client'
 import { useAuthStore } from '../../store/authStore'
+import { appMessage } from '../../theme/appFeedback'
 import type { User } from '../../types'
 
 const { Title } = Typography
@@ -46,14 +48,14 @@ export default function AdminUsersPage() {
       const data = await usersApi.list()
       setUsers(data)
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '加载用户列表失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载用户列表失败')
     } finally {
       setLoading(false)
     }
   }
 
   useEffect(() => {
-    loadUsers()
+    void loadUsers()
   }, [])
 
   const handleCreate = async () => {
@@ -61,13 +63,13 @@ export default function AdminUsersPage() {
       const values = await createForm.validateFields()
       setCreating(true)
       await usersApi.create(values)
-      message.success('用户创建成功')
+      appMessage.success('用户创建成功')
       setCreateOpen(false)
       createForm.resetFields()
-      loadUsers()
+      void loadUsers()
     } catch (err) {
       if (err instanceof ApiError) {
-        message.error(String(err.detail))
+        appMessage.error(String(err.detail))
       }
     } finally {
       setCreating(false)
@@ -93,12 +95,12 @@ export default function AdminUsersPage() {
         payload.password = values.password
       }
       await usersApi.update(editingUser.id, payload)
-      message.success('用户信息已更新')
+      appMessage.success('用户信息已更新')
       setEditingUser(null)
-      loadUsers()
+      void loadUsers()
     } catch (err) {
       if (err instanceof ApiError) {
-        message.error(String(err.detail))
+        appMessage.error(String(err.detail))
       }
     } finally {
       setSaving(false)
@@ -108,10 +110,10 @@ export default function AdminUsersPage() {
   const handleDelete = async (user: User) => {
     try {
       await usersApi.remove(user.id)
-      message.success('用户已删除')
-      loadUsers()
+      appMessage.success('用户已删除')
+      void loadUsers()
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '删除失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '删除失败')
     }
   }
 
@@ -175,26 +177,39 @@ export default function AdminUsersPage() {
 
       <Card>
         {isCompact ? (
-          <div className="responsive-card-list" aria-label="用户列表">
-            {users.map((user) => (
-              <article className="responsive-data-card" key={user.id}>
-                <div className="responsive-data-card-heading">
-                  <div>
-                    <strong>{user.display_name || user.username}</strong>
-                    <div className="responsive-data-card-secondary">账号：{user.username}</div>
-                  </div>
-                  <Tag color={user.is_active ? 'green' : 'red'}>{user.is_active ? '启用' : '已禁用'}</Tag>
-                </div>
-                <div className="responsive-data-card-meta">
-                  <Tag color={user.role === 'admin' ? 'blue' : 'default'}>{user.role === 'admin' ? '管理员' : '普通用户'}</Tag>
-                  <span>创建于 {formatBeijingTime(user.created_at)}</span>
-                </div>
-                <div className="responsive-data-card-actions">{userActions(user)}</div>
-              </article>
-            ))}
-          </div>
+          <Spin spinning={loading}>
+            {users.length === 0 ? (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无用户" />
+            ) : (
+              <div className="responsive-card-list" aria-label="用户列表">
+                {users.map((user) => (
+                  <article className="responsive-data-card" key={user.id}>
+                    <div className="responsive-data-card-heading">
+                      <div>
+                        <strong>{user.display_name || user.username}</strong>
+                        <div className="responsive-data-card-secondary">账号：{user.username}</div>
+                      </div>
+                      <Tag color={user.is_active ? 'green' : 'red'}>{user.is_active ? '启用' : '已禁用'}</Tag>
+                    </div>
+                    <div className="responsive-data-card-meta">
+                      <Tag color={user.role === 'admin' ? 'blue' : 'default'}>{user.role === 'admin' ? '管理员' : '普通用户'}</Tag>
+                      <span>创建于 {formatBeijingTime(user.created_at)}</span>
+                    </div>
+                    <div className="responsive-data-card-actions">{userActions(user)}</div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </Spin>
         ) : (
-          <Table rowKey="id" columns={columns} dataSource={users} loading={loading} pagination={false} />
+          <Table
+            rowKey="id"
+            columns={columns}
+            dataSource={users}
+            loading={loading}
+            pagination={false}
+            scroll={{ x: 'max-content' }}
+          />
         )}
       </Card>
 

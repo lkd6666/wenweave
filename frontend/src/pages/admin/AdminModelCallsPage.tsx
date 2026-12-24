@@ -19,7 +19,6 @@ import {
   Tag,
   Tooltip,
   Typography,
-  message,
 } from 'antd'
 import type { ColumnsType, TableProps } from 'antd/es/table'
 import {
@@ -55,6 +54,7 @@ import {
   type ModelCallSummary,
 } from '../../api/modelCalls'
 import { FriendlyErrorAlert } from '../../components/FriendlyErrorAlert'
+import { appMessage } from '../../theme/appFeedback'
 import { showFriendlyErrorToast } from '../../utils/friendlyErrorFeedback'
 import { beijingDate, beijingSelectionToIso, formatBeijingTime } from '../../utils/beijingTime'
 
@@ -433,7 +433,7 @@ export default function AdminModelCallsPage() {
       link.click()
       link.remove()
       URL.revokeObjectURL(url)
-      message.success('已导出 CSV（最多 10,000 条）')
+      appMessage.success('已导出 CSV（最多 10,000 条）')
     } catch (err) {
       showFriendlyErrorToast(err, { title: '导出 CSV 失败' })
     } finally {
@@ -464,9 +464,9 @@ export default function AdminModelCallsPage() {
           return hit ? { ...prev, ip_region: hit } : prev
         })
         setPendingRegionCount(result.remaining_pending_ips)
-        message.success(`已解析 ${count} 个 IP，更新 ${result.updated_records} 条记录`)
+        appMessage.success(`已解析 ${count} 个 IP，更新 ${result.updated_records} 条记录`)
       } else {
-        message.info('未能获取到新的 IP 归属地（可能网络受限或已全部解析）')
+        appMessage.info('未能获取到新的 IP 归属地（可能网络受限或已全部解析）')
       }
     } catch (err) {
       showFriendlyErrorToast(err, { title: '获取 IP 地区失败' })
@@ -484,11 +484,11 @@ export default function AdminModelCallsPage() {
         const parts: string[] = []
         if (res.completed_count > 0) parts.push(`补标成功 ${res.completed_count} 条`)
         if (res.abandoned_count > 0) parts.push(`标记已中断 ${res.abandoned_count} 条`)
-        message.success(
+        appMessage.success(
           `已清理 ${res.recovered_count} 条滞留记录${parts.length > 0 ? `（${parts.join('，')}）` : ''}，当前活跃运行 ${res.remaining_running_count} 条`,
         )
       } else {
-        message.info(`未发现可清理的滞留记录，当前活跃运行 ${res.remaining_running_count} 条`)
+        appMessage.info(`未发现可清理的滞留记录，当前活跃运行 ${res.remaining_running_count} 条`)
       }
       await load(buildQuery())
     } catch (err) {

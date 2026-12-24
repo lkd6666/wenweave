@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import dayjs from 'dayjs'
 import type { Dayjs } from 'dayjs'
-import { Button, DatePicker, Empty, List, Modal, Popconfirm, Space, Spin, Table, Tag, Typography, message } from 'antd'
-import { CopyOutlined, EyeOutlined, LinkOutlined, StopOutlined } from '@ant-design/icons'
+import { Button, DatePicker, Empty, List, Modal, Popconfirm, Space, Spin, Switch, Table, Tag, Typography } from 'antd'
+import { CopyOutlined, ExportOutlined, EyeOutlined, LinkOutlined, StopOutlined } from '@ant-design/icons'
 import { documentsApi } from '../api/documents'
 import { ApiError } from '../api/client'
+import { appMessage } from '../theme/appFeedback'
 import type { DocumentShareRecord, DocumentShareVisit } from '../types'
 import { beijingPickerValue, beijingSelectionToIso, formatBeijingTime } from '../utils/beijingTime'
 
@@ -32,11 +34,15 @@ function formatReferer(value: string): string {
   return value.trim() || '直接访问或浏览器未提供来源'
 }
 
+function shareUrlForToken(token: string): string {
+  return `${window.location.origin}/share/${token}`
+}
+
 async function copyShareUrl(token: string) {
-  const url = `${window.location.origin}/share/${token}`
+  const url = shareUrlForToken(token)
   try {
     await navigator.clipboard.writeText(url)
-    message.success('分享链接已复制')
+    appMessage.success('分享链接已复制')
   } catch {
     window.prompt('复制分享链接', url)
   }
@@ -46,6 +52,7 @@ export default function DocumentShareModal({ open, documentId, documentTitle, on
   const [shares, setShares] = useState<DocumentShareRecord[]>([])
   const [loading, setLoading] = useState(false)
   const [creating, setCreating] = useState(false)
+  const [onlyActive, setOnlyActive] = useState(false)
   const [preset, setPreset] = useState<ExpiryPreset>('7d')
   const [customExpiry, setCustomExpiry] = useState<Dayjs | null>(() => beijingPickerValue(new Date()).add(7, 'day'))
   const [editingShareId, setEditingShareId] = useState<number | null>(null)
@@ -53,6 +60,7 @@ export default function DocumentShareModal({ open, documentId, documentTitle, on
   const [savingExpiry, setSavingExpiry] = useState(false)
   const [visitShare, setVisitShare] = useState<DocumentShareRecord | null>(null)
   const [visits, setVisits] = useState<DocumentShareVisit[]>([])
+  const [visitsPage, setVisitsPage] = useState(1)
   const [visitsTotal, setVisitsTotal] = useState(0)
   const [visitsLoading, setVisitsLoading] = useState(false)
 
@@ -61,7 +69,7 @@ export default function DocumentShareModal({ open, documentId, documentTitle, on
     try {
       setShares(await documentsApi.listShares(documentId))
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '加载分享链接失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载分享链接失败')
     } finally {
       setLoading(false)
     }
@@ -75,7 +83,7 @@ export default function DocumentShareModal({ open, documentId, documentTitle, on
   const create = async () => {
     const expiresAt = expiryForPreset(preset, customExpiry)
     if (!expiresAt || Number.isNaN(new Date(expiresAt).getTime()) || new Date(expiresAt) <= new Date()) {
-      message.error('请选择未来的有效期')
+      appMessage.error('请选择未来的有效期')
       return
     }
     setCreating(true)
@@ -84,7 +92,7 @@ export default function DocumentShareModal({ open, documentId, documentTitle, on
       setShares((items) => [share, ...items])
       await copyShareUrl(share.token)
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '创建分享链接失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '创建分享链接失败')
     } finally {
       setCreating(false)
     }
@@ -93,7 +101,7 @@ export default function DocumentShareModal({ open, documentId, documentTitle, on
   const saveExpiry = async (share: DocumentShareRecord) => {
     const expiresAt = beijingSelectionToIso(editingExpiry)
     if (!expiresAt || Number.isNaN(new Date(expiresAt).getTime()) || new Date(expiresAt) <= new Date()) {
-      message.error('请选择未来的有效期')
+      appMessage.error('请选择未来的有效期')
       return
     }
     setSavingExpiry(true)
@@ -101,8 +109,9 @@ export default function DocumentShareModal({ open, documentId, documentTitle, on
       const updated = await documentsApi.updateShare(documentId, share.id, expiresAt)
       setShares((items) => items.map((item) => item.id === updated.id ? updated : item))
       setEditingShareId(null)
+      appMessage.success('分享有效期已更新')
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '更新有效期失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '更新有效期失败')
     } finally {
       setSavingExpiry(false)
     }
@@ -112,27 +121,28 @@ export default function DocumentShareModal({ open, documentId, documentTitle, on
     try {
       const updated = await documentsApi.revokeShare(documentId, share.id)
       setShares((items) => items.map((item) => item.id === updated.id ? updated : item))
-      message.success('分享链接已停用')
+      appMessage.success('分享链接已停用')
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '停用分享链接失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '停用分享链接失败')
     }
   }
 
   const loadVisits = useCallback(async (share: DocumentShareRecord, page = 1) => {
+    setVisitsPage(page)
     setVisitsLoading(true)
     try {
       const result = await documentsApi.listShareVisits(documentId, share.id, page)
       setVisits(result.items)
       setVisitsTotal(result.total)
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '加载访客记录失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载访客记录失败')
     } finally {
       setVisitsLoading(false)
     }
   }, [documentId])
 
   useEffect(() => {
-    if (visitShare) void loadVisits(visitShare)
+    if (visitShare) void loadVisits(visitShare, 1)
   }, [loadVisits, visitShare])
 
   const expiryOptions = useMemo(() => [
@@ -142,18 +152,25 @@ export default function DocumentShareModal({ open, documentId, documentTitle, on
     ['custom', '指定时间'],
   ] as const, [])
 
+  const visibleShares = useMemo(
+    () => (onlyActive ? shares.filter((s) => s.is_active) : shares),
+    [onlyActive, shares],
+  )
+
+  const disablePastDate = (current: Dayjs) => current.isBefore(dayjs().startOf('day'))
+
   return (
     <>
       <Modal
         title={`分享只读预览 - ${documentTitle}`}
         open={open}
         footer={null}
-        width={760}
+        width={780}
         className="document-share-modal"
         destroyOnHidden
         onCancel={onClose}
       >
-        <div className="document-share-create-row">
+        <div className="document-share-create-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
           <Space wrap>
             {expiryOptions.map(([value, label]) => (
               <Button key={value} type={preset === value ? 'primary' : 'default'} onClick={() => setPreset(value)}>
@@ -165,6 +182,7 @@ export default function DocumentShareModal({ open, documentId, documentTitle, on
                 aria-label="指定分享截止时间（UTC+8）"
                 placeholder="截止时间（UTC+8）"
                 showTime
+                disabledDate={disablePastDate}
                 format="YYYY-MM-DD HH:mm"
                 value={customExpiry}
                 onChange={setCustomExpiry}
@@ -174,18 +192,27 @@ export default function DocumentShareModal({ open, documentId, documentTitle, on
               创建并复制链接
             </Button>
           </Space>
+          {shares.length > 0 && (
+            <Space size={6}>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>仅看有效</Typography.Text>
+              <Switch size="small" checked={onlyActive} onChange={setOnlyActive} />
+            </Space>
+          )}
         </div>
         <Spin spinning={loading}>
-          {shares.length === 0 ? (
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="尚无分享链接" />
+          {visibleShares.length === 0 ? (
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={onlyActive ? '暂无有效分享链接' : '尚无分享链接'} />
           ) : (
             <List
               className="document-share-list"
-              dataSource={shares}
+              dataSource={visibleShares}
               renderItem={(share) => (
                 <List.Item
                   actions={[
                     <Button key="copy" type="text" icon={<CopyOutlined />} disabled={!share.token} onClick={() => void copyShareUrl(share.token)}>复制</Button>,
+                    ...(share.is_active && share.token ? [
+                      <Button key="open" type="text" icon={<ExportOutlined />} onClick={() => window.open(shareUrlForToken(share.token), '_blank', 'noopener,noreferrer')}>预览</Button>,
+                    ] : []),
                     <Button key="visits" type="text" icon={<EyeOutlined />} onClick={() => setVisitShare(share)}>访客 {share.visit_count}</Button>,
                     ...(share.is_active ? [
                       <Button key="expiry" type="text" onClick={() => {
@@ -215,6 +242,7 @@ export default function DocumentShareModal({ open, documentId, documentTitle, on
                               aria-label="新的分享截止时间（UTC+8）"
                               placeholder="截止时间（UTC+8）"
                               showTime
+                              disabledDate={disablePastDate}
                               format="YYYY-MM-DD HH:mm"
                               value={editingExpiry}
                               onChange={setEditingExpiry}
@@ -239,7 +267,11 @@ export default function DocumentShareModal({ open, documentId, documentTitle, on
         open={Boolean(visitShare)}
         width={960}
         footer={null}
-        onCancel={() => setVisitShare(null)}
+        destroyOnHidden
+        onCancel={() => {
+          setVisitShare(null)
+          setVisitsPage(1)
+        }}
       >
         <Table<DocumentShareVisit>
           rowKey="id"
@@ -248,6 +280,7 @@ export default function DocumentShareModal({ open, documentId, documentTitle, on
           dataSource={visits}
           scroll={{ x: 860 }}
           pagination={{
+            current: visitsPage,
             total: visitsTotal,
             pageSize: 30,
             onChange: (page) => visitShare && void loadVisits(visitShare, page),

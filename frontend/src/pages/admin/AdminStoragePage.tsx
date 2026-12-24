@@ -13,12 +13,12 @@ import {
   Popconfirm,
   Select,
   Space,
+  Spin,
   Table,
   Tag,
   Tooltip,
   Typography,
   Upload,
-  message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import {
@@ -44,6 +44,7 @@ import { storageApi } from '../../api/storage'
 import { uploadToOss } from '../../api/documents'
 import { ApiError } from '../../api/client'
 import StorageFilePreview from '../../components/StorageFilePreview'
+import { appMessage, appModal } from '../../theme/appFeedback'
 import type { StorageConfigItem } from '../../types'
 import type { StorageObjectItem, StorageObjectListResult, StoragePrefixItem } from '../../api/storage'
 import { getStoragePreviewKind, type StoragePreviewKind } from '../../utils/storagePreview'
@@ -196,7 +197,7 @@ export default function AdminStoragePage() {
         next_marker: data.next_marker,
       } : data)
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '加载文件列表失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载文件列表失败')
     } finally {
       setListing(false)
     }
@@ -210,7 +211,7 @@ export default function AdminStoragePage() {
       applyConfigToForm(data)
       await loadObjects('', '', false)
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '加载存储配置失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载存储配置失败')
     } finally {
       setLoading(false)
     }
@@ -229,10 +230,10 @@ export default function AdminStoragePage() {
       setConfig(updated)
       applyConfigToForm(updated)
       setSettingsOpen(false)
-      message.success('存储设置已保存')
+      appMessage.success('存储设置已保存')
       if (updated.configured) void loadObjects('', '', false)
     } catch (err) {
-      if (err instanceof ApiError) message.error(String(err.detail))
+      if (err instanceof ApiError) appMessage.error(String(err.detail))
     } finally {
       setSaving(false)
     }
@@ -242,10 +243,10 @@ export default function AdminStoragePage() {
     setTesting(true)
     try {
       const result = await storageApi.test()
-      if (result.success) message.success(result.message)
+      if (result.success) appMessage.success(result.message)
       else showFriendlyErrorModal(result.message, { context: 'storage', title: '对象存储连接测试失败' })
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '测试连接请求失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '测试连接请求失败')
     } finally {
       setTesting(false)
     }
@@ -271,27 +272,27 @@ export default function AdminStoragePage() {
         body,
       )
       const result = await storageApi.verifyDirectUploadCheck(check.object_key)
-      if (result.success) message.success(result.message)
+      if (result.success) appMessage.success(result.message)
       else showFriendlyErrorModal(result.message, { context: 'storage', title: '浏览器直传校验失败' })
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : err instanceof Error ? err.message : '浏览器直传检查失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : err instanceof Error ? err.message : '浏览器直传检查失败')
     } finally {
       setCheckingDirectUpload(false)
     }
   }
 
   const handleRepairImageAccess = () => {
-    Modal.confirm({
+    appModal.confirm({
       title: '修复已导入图片访问权限',
       content: '会更新当前推文中的对象存储图片为长期有效的授权链接。',
       onOk: async () => {
         setRepairing(true)
         try {
           const result = await storageApi.repairImageAccess()
-          if (result.repaired_count > 0) message.success(result.message)
-          else message.warning(result.message)
+          if (result.repaired_count > 0) appMessage.success(result.message)
+          else appMessage.warning(result.message)
         } catch (err) {
-          message.error(err instanceof ApiError ? String(err.detail) : '修复图片访问权限失败')
+          appMessage.error(err instanceof ApiError ? String(err.detail) : '修复图片访问权限失败')
         } finally {
           setRepairing(false)
         }
@@ -303,7 +304,7 @@ export default function AdminStoragePage() {
     setUploading(true)
     try {
       await storageApi.uploadObject(file, prefix)
-      message.success('文件已上传')
+      appMessage.success('文件已上传')
       await loadObjects(prefix, '', false)
     } finally {
       setUploading(false)
@@ -325,7 +326,7 @@ export default function AdminStoragePage() {
       setPreviewObject(object)
       setPreviewUrl(result.url)
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '获取文件预览失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '获取文件预览失败')
     }
   }
 
@@ -334,7 +335,7 @@ export default function AdminStoragePage() {
       const result = await getObjectUrl(object)
       window.open(result.url, '_blank', 'noopener,noreferrer')
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '获取下载链接失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '获取下载链接失败')
     }
   }
 
@@ -342,10 +343,10 @@ export default function AdminStoragePage() {
     setDeletingKey(object.key)
     try {
       await storageApi.removeObject(object.key)
-      message.success('文件已删除')
+      appMessage.success('文件已删除')
       await loadObjects(prefix, '', false)
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '删除文件失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '删除文件失败')
     } finally {
       setDeletingKey(null)
     }
@@ -477,6 +478,7 @@ export default function AdminStoragePage() {
             </Space>
           </div>
           {isCompact ? (
+            <Spin spinning={listing}>
               <div className="responsive-card-list storage-card-list" aria-label="文件列表">
                 {entries.length === 0 ? (
                   <Empty description="当前目录暂无文件" image={Empty.PRESENTED_IMAGE_SIMPLE} />
@@ -509,15 +511,17 @@ export default function AdminStoragePage() {
                   </article>
                 ))}
               </div>
-            ) : (
-              <Table
-                rowKey={(item) => `${item.entry_type}-${item.key}`}
-                columns={fileColumns}
-                dataSource={entries}
-                loading={listing}
-                pagination={false}
-                locale={{ emptyText: '当前目录暂无文件' }}
-              />
+            </Spin>
+          ) : (
+            <Table
+              rowKey={(item) => `${item.entry_type}-${item.key}`}
+              columns={fileColumns}
+              dataSource={entries}
+              loading={listing}
+              pagination={false}
+              scroll={{ x: 'max-content' }}
+              locale={{ emptyText: '当前目录暂无文件' }}
+            />
           )}
           {objectList.next_marker && (
             <Button style={{ marginTop: 12 }} loading={listing} onClick={() => void loadObjects(prefix, objectList.next_marker ?? '', true)}>

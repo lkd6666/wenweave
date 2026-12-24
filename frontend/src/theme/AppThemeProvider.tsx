@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
-import { ConfigProvider, theme as antdTheme } from 'antd'
+import { App as AntdApp, ConfigProvider, theme as antdTheme } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import { AppThemeContext } from './appTheme'
 import type { AppThemeContextValue, ResolvedTheme, ThemePreference } from './appTheme'
+import { registerAppFeedback, resetAppFeedback } from './appFeedback'
 
 const THEME_PREFERENCE_KEY = 'yibanpaiban-theme-preference'
 const TOUCH_INTERACTION_QUERY = '(max-width: 991px), (pointer: coarse)'
@@ -24,6 +25,17 @@ function getStoredPreference(): ThemePreference {
     // Storage can be unavailable in a restricted browser context.
   }
   return 'system'
+}
+
+function AppFeedbackBridge() {
+  const { message, modal, notification } = AntdApp.useApp()
+  useEffect(() => {
+    registerAppFeedback({ message, modal, notification })
+    return () => {
+      resetAppFeedback()
+    }
+  }, [message, modal, notification])
+  return null
 }
 
 export function AppThemeProvider({ children }: { children: ReactNode }) {
@@ -95,7 +107,10 @@ export function AppThemeProvider({ children }: { children: ReactNode }) {
           },
         }}
       >
-        {children}
+        <AntdApp>
+          <AppFeedbackBridge />
+          {children}
+        </AntdApp>
       </ConfigProvider>
     </AppThemeContext.Provider>
   )

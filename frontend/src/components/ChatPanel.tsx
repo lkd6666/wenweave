@@ -1,7 +1,7 @@
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, UIEvent, WheelEvent } from 'react'
+import type { UIEvent, WheelEvent } from 'react'
 import { useStickToBottom } from 'use-stick-to-bottom'
-import { Alert, Button, Collapse, Drawer, Dropdown, Grid, Image, Input, Modal, Popover, Select, Tag, Tooltip, Typography, message } from 'antd'
+import { Alert, Button, Collapse, Drawer, Dropdown, Grid, Image, Input, Modal, Popover, Select, Tag, Tooltip, Typography } from 'antd'
 import {
   AppstoreOutlined,
   ArrowRightOutlined,
@@ -11,6 +11,8 @@ import {
   CheckOutlined,
   CheckCircleFilled,
   CodeOutlined,
+  CopyOutlined,
+  DeleteOutlined,
   DownOutlined,
   DragOutlined,
   EditOutlined,
@@ -75,6 +77,7 @@ import {
 } from './AiOutput'
 import { aiDiffRows } from './aiOutputDiff'
 import { FriendlyErrorDetails } from './FriendlyErrorAlert'
+import { appMessage, appModal } from '../theme/appFeedback'
 import { formatUserError, splitAssistantFailureContent } from '../utils/userError'
 import type { ErrorContextKind } from '../utils/userError'
 
@@ -449,9 +452,11 @@ export function contextCompactionNotice(content: string): ChatRunNotice {
 
 function ContextUsage({
   stats,
+  streaming,
   onCompactContext,
 }: {
   stats: ChatContextStats
+  streaming?: boolean
   onCompactContext: (rebuild: boolean) => void | Promise<void>
 }) {
   const [compacting, setCompacting] = useState(false)
@@ -486,43 +491,52 @@ function ContextUsage({
     ? Object.entries(stats.breakdown).filter(([, value]) => value > 0)
     : []
   const preparedBreakdownTokens = preparedBreakdownItems.reduce((total, [, value]) => total + value, 0)
-  const ringColor = usagePercent >= 85 ? '#e88b2d' : usagePercent >= 65 ? '#d6a33d' : '#3c84e8'
-  const ringStyle = {
-    background: `conic-gradient(${ringColor} ${usagePercent}%, var(--app-border) 0)`,
-  } as CSSProperties
+  const isDanger = usagePercent >= 98 || stats.can_fit_after_compaction === false || stats.state === 'context_overflow'
+  const isWarning = !isDanger && (usagePercent >= 85 || stats.requires_compaction)
+  const isCaution = !isDanger && !isWarning && usagePercent >= 65
+  const capsuleToneClass = isDanger ? ' is-danger' : isWarning ? ' is-warning' : isCaution ? ' is-caution' : ''
   const detail = (
     <div className="chat-context-popover">
       <div className="chat-context-popover-head">
-        <strong>上下文预算</strong>
-        <span>
-          {stateLabel}
-          <Tooltip title="立即压缩">
+        <strong>上下文预算 · {stateLabel}</strong>
+        <span style={{ display: 'inline-flex', gap: 4 }}>
+          <Tooltip title="增量整理较早对话历史，不修改当前推文正文">
             <Button
               aria-label="立即压缩"
-              type="text"
               size="small"
               icon={<SyncOutlined />}
               loading={compacting}
-              disabled={compacting}
+              disabled={compacting || Boolean(streaming)}
               onClick={() => {
                 setCompacting(true)
                 Promise.resolve(onCompactContext(false)).finally(() => setCompacting(false))
               }}
-            />
+            >
+              压缩
+            </Button>
           </Tooltip>
-          <Tooltip title="从完整历史重建摘要">
+          <Tooltip title="从完整历史重新生成摘要（耗时较长，不修改正文）">
             <Button
               aria-label="从完整历史重建摘要"
-              type="text"
               size="small"
               icon={<ReloadOutlined />}
               loading={compacting}
-              disabled={compacting}
+              disabled={compacting || Boolean(streaming)}
               onClick={() => {
-                setCompacting(true)
-                Promise.resolve(onCompactContext(true)).finally(() => setCompacting(false))
+                appModal.confirm({
+                  title: '从完整历史重建摘要？',
+                  content: '将重新概括本会话较早的对话记忆，不会修改当前推文正文。',
+                  okText: '确认重建',
+                  cancelText: '取消',
+                  onOk: () => {
+                    setCompacting(true)
+                    return Promise.resolve(onCompactContext(true)).finally(() => setCompacting(false))
+                  },
+                })
               }}
-            />
+            >
+              重建摘要
+            </Button>
           </Tooltip>
         </span>
       </div>
@@ -532,7 +546,7 @@ function ContextUsage({
           <span>约 {formatTokenCount(usedTokens)} / {formatTokenCount(inputThreshold)} tokens</span>
         </div>
         <div className="chat-context-summary-note">
-          {contextInputWindowLabel(stats)}
+          {contextInputWindowLabel(stats)}；压缩仅整理较早对话记忆，不会修改推文正文。
         </div>
       </div>
       <div className="chat-context-bar" aria-label={`上下文已使用 ${usagePercent}%`}>
@@ -588,7 +602,13 @@ function ContextUsage({
   )
   return (
     <Popover content={detail} trigger="click" placement="topRight">
-      <button className={`chat-context-ring${usagePercent >= 85 ? ' is-warning' : ''}`} type="button" title={`上下文预算占用 ${usagePercent}%`} style={ringStyle}>
+      <button
+        className={`chat-context-capsule${capsuleToneClass}`}
+        type="button"
+        aria-label={`上下文预算占用 ${usagePercent}%`}
+        title={`上下文预算占用 ${usagePercent}%（${stateLabel}）`}
+      >
+        <i className="chat-context-capsule-dot" aria-hidden="true" />
         <span>{usagePercent}%</span>
       </button>
     </Popover>
@@ -678,6 +698,11 @@ interface ChatPanelProps {
   onClearHiddenHistory: () => void
   onClearLayoutReference: () => void | Promise<void>
   onClearThemeContext: () => void | Promise<void>
+  pendingReaskMessage?: { id: number; content: string; affectedCount: number } | null
+  onCancelReask?: () => void
+  onClearQueuedMessages?: () => void
+  queuePausedReason?: string | null
+  onRetryLastPrompt?: () => void
 }
 
 export default function ChatPanel({
@@ -763,6 +788,11 @@ export default function ChatPanel({
   onClearHiddenHistory,
   onClearLayoutReference,
   onClearThemeContext,
+  pendingReaskMessage = null,
+  onCancelReask,
+  onClearQueuedMessages,
+  queuePausedReason = null,
+  onRetryLastPrompt,
 }: ChatPanelProps) {
   const currentUserId = useAuthStore((state) => state.user?.id)
   const chatImagePreviews = useMemo(() => new Map([
@@ -776,7 +806,24 @@ export default function ChatPanel({
   const [renameOpen, setRenameOpen] = useState(false)
   const [renameTitle, setRenameTitle] = useState('')
   const [hiddenHistoryOpen, setHiddenHistoryOpen] = useState(false)
+  const [hiddenHistoryLoading, setHiddenHistoryLoading] = useState(false)
   const [settingsDrawerOpen, setSettingsDrawerOpen] = useState(false)
+  const [settingsPopoverOpen, setSettingsPopoverOpen] = useState(false)
+  const [submitKeyMode, setSubmitKeyMode] = useState<'enter' | 'ctrl_enter'>(() => {
+    try {
+      return window.localStorage.getItem('yibanpaiban-chat-submit-key') === 'ctrl_enter' ? 'ctrl_enter' : 'enter'
+    } catch {
+      return 'enter'
+    }
+  })
+  const updateSubmitKeyMode = (nextMode: 'enter' | 'ctrl_enter') => {
+    setSubmitKeyMode(nextMode)
+    try {
+      window.localStorage.setItem('yibanpaiban-chat-submit-key', nextMode)
+    } catch {
+      // Ignore restricted storage.
+    }
+  }
   const [editingQueuedMessageId, setEditingQueuedMessageId] = useState<string | null>(null)
   const [draggedQueuedMessageId, setDraggedQueuedMessageId] = useState<string | null>(null)
   const [queuedDropTargetId, setQueuedDropTargetId] = useState<string | null>(null)
@@ -876,6 +923,7 @@ export default function ChatPanel({
     if (onPasteText && shouldAttachPastedText(payload.message, maxInlineTextTokens)) {
       if (onPasteText(payload.message) === false) return
       onContextDraftChange('')
+      appMessage.info('文本较长，已自动转为文本附件以节省上下文，可直接发送或补充要求')
       return
     }
     if (editingQueuedMessageId) {
@@ -891,11 +939,11 @@ export default function ChatPanel({
           : textAttachments.length > 0 ? '请按当前对话要求读取并处理所附文本。' : '')
     if (!text) return
     if (!modelId) {
-      message.warning('请先选择 AI 模型')
+      appMessage.warning('请先选择 AI 模型')
       return
     }
     if (!streaming && contextStats?.can_fit_after_compaction === false) {
-      message.error('当前模型的压缩阈值不足以容纳此文档，请选择更大上下文模型或在模型管理中调整预算')
+      appMessage.error('当前模型的压缩阈值不足以容纳此文档，请选择更大上下文模型或在模型管理中调整预算')
       return
     }
     const imageById = new Map(imageAttachments.map((image) => [image.id, image]))
@@ -913,9 +961,10 @@ export default function ChatPanel({
     onContextDraftChange(value)
   }, [onContextDraftChange])
 
-  const handleEditRequest = useCallback((message: ChatMessageItem) => {
-    onEditRequest(message)
-    onContextDraftChange(message.content)
+  const handleEditRequest = useCallback((messageItem: ChatMessageItem) => {
+    onEditRequest(messageItem)
+    onContextDraftChange(messageItem.content)
+    window.requestAnimationFrame(() => composerRef.current?.focus())
   }, [onContextDraftChange, onEditRequest])
 
   const queuedEditPreviousTextIdsRef = useRef(new Set<string>())
@@ -943,11 +992,11 @@ export default function ChatPanel({
     const content = composerDraft.trim()
     const additions = textAttachments.filter(item => !queuedEditPreviousTextIdsRef.current.has(item.id))
     if (!content && !additions.length) {
-      message.warning('待处理内容不能为空')
+      appMessage.warning('待处理内容不能为空')
       return
     }
     const queued = queuedMessages.find(item => item.id === editingQueuedMessageId)
-    if ((queued?.texts?.length ?? 0) + additions.length > 8) { message.warning('每条任务最多 8 份文本附件'); return }
+    if ((queued?.texts?.length ?? 0) + additions.length > 8) { appMessage.warning('每条任务最多 8 份文本附件'); return }
     onUpdateQueuedMessage(editingQueuedMessageId, content || '请按当前对话要求读取并处理所附文本。', additions)
     finishQueuedMessageEdit(true)
   }
@@ -998,18 +1047,24 @@ export default function ChatPanel({
     selectedModel,
     temporarilyUnsupportedThinkingModelIds,
   )
+  const settingsControlsDisabled = conversationControlsDisabled || Boolean(activeChatSession?.is_archived)
   const chatSettingsContent = (
     <div className="chat-settings-panel">
+      {settingsControlsDisabled && (
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          {activeChatSession?.is_archived ? '已归档对话不可修改模型配置' : '任务进行中暂不可切换模型配置'}
+        </Text>
+      )}
       <label className="chat-settings-field">
         <span>AI 模型</span>
-        <ModelSelector models={models} value={modelId} onChange={onModelChange} disabled={conversationControlsDisabled} />
+        <ModelSelector models={models} value={modelId} onChange={onModelChange} disabled={settingsControlsDisabled} />
       </label>
       <label className="chat-settings-field">
         <span>思考强度</span>
         <Select
           aria-label="思考强度"
           value={thinkingMode === 'disabled' ? 'disabled' : thinkingEffort}
-          disabled={streaming || activeChatSession?.is_archived}
+          disabled={settingsControlsDisabled}
           onChange={(value) => {
             if (value === 'disabled') {
               onThinkingModeChange('disabled')
@@ -1027,6 +1082,18 @@ export default function ChatPanel({
             },
             ...effortOptions.map((effort) => ({ value: effort, label: formatThinkingEffort(effort) })),
             ...(canDisableThinking ? [{ value: 'disabled', label: '不思考' }] : []),
+          ]}
+        />
+      </label>
+      <label className="chat-settings-field">
+        <span>发送快捷键</span>
+        <Select
+          aria-label="发送快捷键"
+          value={submitKeyMode}
+          onChange={(value) => updateSubmitKeyMode(value as 'enter' | 'ctrl_enter')}
+          options={[
+            { value: 'enter', label: 'Enter 发送（Shift+Enter 换行）' },
+            { value: 'ctrl_enter', label: 'Ctrl/Cmd+Enter 发送（Enter 换行）' },
           ]}
         />
       </label>
@@ -1054,16 +1121,25 @@ export default function ChatPanel({
       </Button>
     </Tooltip>
   ) : (
-    <Popover title="会话设置" trigger="click" content={chatSettingsContent} overlayClassName="chat-settings-popover">
-      <Button
-        aria-label={`会话设置：${modelSettingsLabel}，${thinkingEffortLabel}`}
-        className="chat-settings-trigger"
-        type="text"
-        icon={<SettingOutlined />}
-      >
-        <span className="chat-settings-trigger-model">{modelSettingsLabel}</span>
-        <span className="chat-settings-trigger-effort">{thinkingEffortLabel}</span>
-      </Button>
+    <Popover
+      title="会话设置"
+      trigger="click"
+      open={settingsPopoverOpen}
+      onOpenChange={setSettingsPopoverOpen}
+      content={chatSettingsContent}
+      classNames={{ root: 'chat-settings-popover' }}
+    >
+      <Tooltip title={`${modelSettingsLabel}${selectedModel?.provider_name ? `（${selectedModel.provider_name}）` : ''} · 思考：${thinkingEffortLabel}`}>
+        <Button
+          aria-label={`会话设置：${modelSettingsLabel}，${thinkingEffortLabel}`}
+          className="chat-settings-trigger"
+          type="text"
+          icon={<SettingOutlined />}
+        >
+          <span className="chat-settings-trigger-model">{modelSettingsLabel}</span>
+          <span className="chat-settings-trigger-effort">{thinkingEffortLabel}</span>
+        </Button>
+      </Tooltip>
     </Popover>
   )
   const activeTool = getRunningTool(streamBlocks)
@@ -1105,7 +1181,7 @@ export default function ChatPanel({
 
   const confirmTruncate = () => {
     const count = activeChatSession?.visible_message_count ?? 0
-    Modal.confirm({
+    appModal.confirm({
       title: '截断当前对话上下文',
       content: `将隐藏当前对话的 ${count} 条消息，并使现有摘要失效。完整工具结果仍随该对话保留；当前文档内容不会改变。`,
       okText: '截断上下文',
@@ -1117,7 +1193,7 @@ export default function ChatPanel({
 
   const confirmArchive = () => {
     if (!activeChatSession) return
-    Modal.confirm({
+    appModal.confirm({
       title: '归档此对话',
       content: '归档后不会发送给模型，仍可在对话列表中恢复；当前文档内容不会改变。',
       okText: '归档',
@@ -1151,11 +1227,8 @@ export default function ChatPanel({
     void scrollToBottom({ animation: 'instant', ignoreEscapes: true })
   }, [activeChatSession?.id, resumeAllChatAutoFollow, scrollToBottom])
 
-  useLayoutEffect(() => {
-    if (!streaming) return
-    resumeAllChatAutoFollow()
-    void scrollToBottom({ animation: 'instant', ignoreEscapes: true })
-  }, [resumeAllChatAutoFollow, scrollToBottom, streaming])
+  // Do not force-pull the viewport to bottom when streaming resumes or a queued task starts;
+  // explicit user sends already scroll to bottom, while users reading history see a live pill.
 
   return (
     <ChatImagePreviewContext.Provider value={chatImagePreviews}>
@@ -1297,7 +1370,8 @@ export default function ChatPanel({
             className="chat-context-notice"
             type="warning"
             showIcon
-            message={`当前模型预算下，原始输入约 ${(contextStats.raw_input_tokens ?? contextStats.used_tokens).toLocaleString()} tokens，发送时将先压缩较早对话（完成后预计约 ${contextStats.projected_used_tokens.toLocaleString()} / ${contextStats.active_context_threshold_tokens.toLocaleString()} tokens）。`}
+            title={`当前模型预算下，原始输入约 ${(contextStats.raw_input_tokens ?? contextStats.used_tokens).toLocaleString()} tokens，发送时将先压缩较早对话（预计约 ${contextStats.projected_used_tokens.toLocaleString()} / ${contextStats.active_context_threshold_tokens.toLocaleString()} tokens）。`}
+            action={<Button size="small" onClick={() => void onCompactContext(false)}>立即压缩</Button>}
           />
         )}
         {activeChatSession?.is_archived && (
@@ -1305,7 +1379,7 @@ export default function ChatPanel({
             className="chat-context-notice"
             type="warning"
             showIcon
-            message="该对话已归档，不会再发送给模型。"
+            title="该对话已归档，不会再发送给模型。"
             action={<Button size="small" onClick={() => void onRestoreSession(activeChatSession.id)}>恢复</Button>}
           />
         )}
@@ -1314,7 +1388,7 @@ export default function ChatPanel({
             className="chat-context-notice"
             type="info"
             showIcon
-            message={`已从模型上下文中截断 ${activeChatSession.hidden_message_count} 条历史消息。`}
+            title={`已从模型上下文中截断 ${activeChatSession.hidden_message_count} 条历史消息。`}
             action={(
               <Tooltip title="查看已隐藏历史">
                 <Button
@@ -1323,7 +1397,8 @@ export default function ChatPanel({
                   icon={<EyeOutlined />}
                   onClick={() => {
                     setHiddenHistoryOpen(true)
-                    void onViewHiddenHistory()
+                    setHiddenHistoryLoading(true)
+                    void Promise.resolve(onViewHiddenHistory()).finally(() => setHiddenHistoryLoading(false))
                   }}
                 />
               </Tooltip>
@@ -1335,7 +1410,18 @@ export default function ChatPanel({
             className="chat-context-notice"
             type="error"
             showIcon
-            message="当前模型的实际输入上下文不足，压缩后仍无法容纳文档工作区与近期对话。请提高压缩阈值或选择更大上下文模型。"
+            title="当前模型的实际输入上下文不足，压缩后仍无法容纳文档工作区与近期对话。请选择更大上下文模型或调整预算。"
+            action={(
+              <Button
+                size="small"
+                onClick={() => {
+                  if (isCompact) setSettingsDrawerOpen(true)
+                  else setSettingsPopoverOpen(true)
+                }}
+              >
+                切换模型
+              </Button>
+            )}
           />
         )}
         {thinkingStatus && (!streaming || thinkingStatus !== liveLabel) && (
@@ -1369,12 +1455,41 @@ export default function ChatPanel({
           <div className="chat-empty">
             <Text strong>开始排版对话</Text>
             <Text type="secondary">告诉我想如何调整这篇推文，我会直接修改预览内容。</Text>
+            {!modelId && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ width: '100%', textAlign: 'left', marginTop: 8 }}
+                title="尚未选择 AI 模型，请先在下方设置中选择模型。"
+              />
+            )}
             <div className="chat-quick-prompts">
-              {['优化标题与开头层级', '统一正文段落和行距', '检查并修复公众号兼容性'].map((prompt) => (
-                <button key={prompt} type="button" onClick={() => onContextDraftChange(prompt)}>
+              {[
+                '为全文设计清晰高级的杂志风排版，保留原文内容',
+                '优化标题与开头视觉层级，突出核心导语',
+                '统一正文段落间距、字号和行距，提升手机阅读舒适度',
+                '检查并修复微信公众号兼容性与深色模式适配问题',
+              ].map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  onClick={() => {
+                    onContextDraftChange(prompt)
+                    window.requestAnimationFrame(() => composerRef.current?.focus())
+                  }}
+                >
                   {prompt}
                 </button>
               ))}
+              {modelId && !activeChatSession?.is_archived && (
+                <button type="button" onClick={onOpenLayoutImitation}>
+                  <FormatPainterOutlined style={{ marginRight: 6 }} />
+                  模仿一篇优秀公众号排版风格…
+                </button>
+              )}
+            </div>
+            <div className="chat-empty-tips">
+              提示：在中间预览画布切换「选择」模式点击任意块可生成 <code>@元素</code> 局部修改；支持直接粘贴图片或长文。
             </div>
           </div>
         )}
@@ -1385,6 +1500,7 @@ export default function ChatPanel({
             messageItem={msg}
             currentUserId={currentUserId}
             editingDisabled={streaming}
+            isReaskTarget={pendingReaskMessage?.id === msg.id}
             onEditRequest={handleEditRequest}
             suspendChatAutoFollow={suspendChatAutoFollow}
             resumeChatAutoFollow={resumeChatAutoFollow}
@@ -1409,7 +1525,14 @@ export default function ChatPanel({
             <article className="chat-turn chat-turn-assistant chat-turn-error">
               <div className="chat-turn-body">
                 <div className="chat-turn-bubble">
-                  <AgentRunNotice notice={{ kind: 'error', title: '对话请求未完成', detail: conversationError, errorContext: 'chat' }} />
+                  <AgentRunNotice
+                    notice={{ kind: 'error', title: '对话请求未完成', detail: conversationError, errorContext: 'chat' }}
+                    onOpenModelSettings={() => {
+                      if (isCompact) setSettingsDrawerOpen(true)
+                      else setSettingsPopoverOpen(true)
+                    }}
+                    onRetry={onRetryLastPrompt}
+                  />
                 </div>
                 <div className="chat-turn-meta"><span>排版助手</span></div>
               </div>
@@ -1470,7 +1593,7 @@ export default function ChatPanel({
             <div className="chat-queue-header">
               <span className="chat-queue-title"><UnorderedListOutlined aria-hidden="true" />待处理队列</span>
               <div className="chat-queue-header-actions">
-                {queuePaused && <span role="status">已暂停</span>}
+                {queuePaused && <span role="status" title={queuePausedReason ?? '上一轮未完成，队列已暂停保护'}>{queuePausedReason || '已暂停'}</span>}
                 <span className="chat-queue-count">{queuedMessages.length}</span>
                 {queuePaused && (
                   <Button
@@ -1482,6 +1605,18 @@ export default function ChatPanel({
                   >
                     继续队列
                   </Button>
+                )}
+                {onClearQueuedMessages && queuedMessages.length > 0 && (
+                  <Tooltip title="清空全部待处理任务">
+                    <Button
+                      aria-label="清空待处理队列"
+                      size="small"
+                      type="text"
+                      icon={<DeleteOutlined />}
+                      disabled={stopping}
+                      onClick={onClearQueuedMessages}
+                    />
+                  </Tooltip>
                 )}
               </div>
             </div>
@@ -1585,14 +1720,17 @@ export default function ChatPanel({
           <Tooltip title="回到最新">
             <Button
               aria-label="回到最新"
-              className="chat-scroll-to-latest"
-              shape="circle"
+              className={`chat-scroll-to-latest${streaming ? ' chat-scroll-to-bottom-pill' : ''}`}
+              shape={streaming ? 'round' : 'circle'}
+              type={streaming ? 'primary' : 'default'}
               icon={<ArrowDownOutlined />}
               onClick={() => {
                 resumeAllChatAutoFollow()
                 void scrollToBottom({ animation: 'instant', ignoreEscapes: true })
               }}
-            />
+            >
+              {streaming ? '有新输出' : null}
+            </Button>
           </Tooltip>
         )}
       </div>
@@ -1615,6 +1753,39 @@ export default function ChatPanel({
             <div className="chat-image-uploading" role="status">
               <LoadingOutlined spin />
               <span>正在添加图片</span>
+            </div>
+          )}
+          {pendingReaskMessage && !editingQueuedMessageId && (
+            <div className="chat-reask-banner" role="status">
+              <div className="chat-reask-banner-head">
+                <div className="chat-reask-banner-title">
+                  <UndoOutlined aria-hidden="true" />
+                  <strong>回退重问</strong>
+                  {pendingReaskMessage.affectedCount > 0 && (
+                    <span
+                      className="chat-reask-banner-badge"
+                      title={`发送后将回退后续 ${pendingReaskMessage.affectedCount} 条记录与推文更改`}
+                    >
+                      将回退后续 {pendingReaskMessage.affectedCount} 条及推文
+                    </span>
+                  )}
+                </div>
+                {onCancelReask && (
+                  <Button
+                    className="chat-reask-banner-cancel"
+                    size="small"
+                    type="text"
+                    icon={<CloseOutlined />}
+                    onClick={onCancelReask}
+                  >
+                    取消
+                  </Button>
+                )}
+              </div>
+              <div className="chat-reask-banner-quote" title={pendingReaskMessage.content}>
+                <span>原指令：</span>
+                <span>{pendingReaskMessage.content}</span>
+              </div>
             </div>
           )}
           {editingQueuedMessageId && (
@@ -1645,8 +1816,9 @@ export default function ChatPanel({
             onPasteImages={onUploadImages}
             onPasteText={onPasteText}
             maxInlineTextTokens={maxInlineTextTokens}
+            submitKeyMode={submitKeyMode}
           />
-          {textAttachmentLoadError && <Alert type="warning" message={textAttachmentLoadError} action={<Button size="small" onClick={onReloadTexts}>重试加载附件</Button>} />}
+          {textAttachmentLoadError && <Alert type="warning" title={textAttachmentLoadError} action={<Button size="small" onClick={onReloadTexts}>重试加载附件</Button>} />}
           {textAttachments.length > 0 && <TextAttachmentList items={editingQueuedMessageId ? textAttachments.filter(item => !queuedEditPreviousTextIdsRef.current.has(item.id)) : textAttachments} onRemove={onRemoveText} onRetry={onRetryText} />}
           <div className="chat-input-actions">
             <div className="chat-input-actions-start">
@@ -1668,21 +1840,33 @@ export default function ChatPanel({
                   />
                 </Tooltip>
               )}
-              <Text type="secondary">{editingQueuedMessageId ? 'Enter 保存，Shift+Enter 换行' : 'Enter 发送，Shift+Enter 换行'}</Text>
+              <Text type="secondary">
+                {editingQueuedMessageId
+                  ? (submitKeyMode === 'ctrl_enter' ? 'Ctrl/Cmd+Enter 保存' : 'Enter 保存，Shift+Enter 换行')
+                  : (submitKeyMode === 'ctrl_enter' ? 'Ctrl/Cmd+Enter 发送，Enter 换行' : 'Enter 发送，Shift+Enter 换行')}
+              </Text>
             </div>
             <div className="chat-input-actions-submit">
               {chatSettingsTrigger}
-              {contextStats && <ContextUsage stats={contextStats} onCompactContext={onCompactContext} />}
+              {contextStats && <ContextUsage stats={contextStats} streaming={streaming} onCompactContext={onCompactContext} />}
               {(streaming || manualCompacting) && (
                 <Tooltip title="停止生成">
                   <Button aria-label="停止生成" danger icon={<StopOutlined />} loading={stopping} disabled={stopping} onClick={onStop} />
                 </Tooltip>
               )}
-              <Tooltip title={editingQueuedMessageId ? '保存队列修改' : streaming ? '加入待处理队列' : '发送'}>
+              <Tooltip title={
+                editingQueuedMessageId
+                  ? '保存队列修改'
+                  : streaming
+                    ? `加入待处理队列（${submitKeyMode === 'ctrl_enter' ? 'Ctrl/Cmd+Enter' : 'Enter'}）`
+                    : pendingReaskMessage
+                      ? `回退并重新发送（${submitKeyMode === 'ctrl_enter' ? 'Ctrl/Cmd+Enter' : 'Enter'}）`
+                      : `发送（${submitKeyMode === 'ctrl_enter' ? 'Ctrl/Cmd+Enter' : 'Enter'}）`
+              }>
                 <Button
                   aria-label={editingQueuedMessageId ? '保存队列修改' : streaming ? '加入待处理队列' : '发送'}
                   type="primary"
-                  icon={editingQueuedMessageId ? <CheckOutlined /> : <SendOutlined />}
+                  icon={editingQueuedMessageId ? <CheckOutlined /> : streaming ? <UnorderedListOutlined /> : <SendOutlined />}
                   disabled={!canSend}
                   onClick={handleSend}
                 />
@@ -1711,7 +1895,7 @@ export default function ChatPanel({
     <Drawer
       title="会话设置"
       placement="bottom"
-      height={244}
+      size={280}
       open={isCompact && settingsDrawerOpen}
       onClose={() => setSettingsDrawerOpen(false)}
       destroyOnHidden
@@ -1730,7 +1914,17 @@ export default function ChatPanel({
         void Promise.resolve(onRenameSession(activeChatSession.id, renameTitle.trim())).then(() => setRenameOpen(false))
       }}
     >
-      <Input value={renameTitle} maxLength={160} autoFocus onChange={(event) => setRenameTitle(event.target.value)} />
+      <Input
+        value={renameTitle}
+        maxLength={160}
+        autoFocus
+        onChange={(event) => setRenameTitle(event.target.value)}
+        onPressEnter={(event) => {
+          if (event.nativeEvent.isComposing) return
+          if (!activeChatSession || !renameTitle.trim()) return
+          void Promise.resolve(onRenameSession(activeChatSession.id, renameTitle.trim())).then(() => setRenameOpen(false))
+        }}
+      />
     </Modal>
     <Modal
       title="已隐藏历史"
@@ -1739,8 +1933,10 @@ export default function ChatPanel({
       onCancel={() => { setHiddenHistoryOpen(false); onClearHiddenHistory() }}
     >
       <div className="chat-hidden-history">
-        {hiddenHistory.length === 0 ? (
+        {hiddenHistoryLoading ? (
           <Text type="secondary">正在加载已隐藏的历史消息…</Text>
+        ) : hiddenHistory.length === 0 ? (
+          <Text type="secondary">暂无已隐藏的历史消息。</Text>
         ) : hiddenHistory.map((item) => (
           <article key={item.id} className={`chat-hidden-history-item is-${item.role}`}>
             <Text type="secondary">{messageAuthorLabel(item, currentUserId)}</Text>
@@ -1789,6 +1985,7 @@ const ChatHistoryTurn = memo(function ChatHistoryTurn({
   messageItem,
   currentUserId,
   editingDisabled,
+  isReaskTarget = false,
   onEditRequest,
   suspendChatAutoFollow,
   resumeChatAutoFollow,
@@ -1796,14 +1993,25 @@ const ChatHistoryTurn = memo(function ChatHistoryTurn({
   messageItem: ChatMessageItem
   currentUserId: number | undefined
   editingDisabled: boolean
+  isReaskTarget?: boolean
   onEditRequest: (message: ChatMessageItem) => void
   suspendChatAutoFollow: () => number
   resumeChatAutoFollow: (suspensionId: number | null) => void
 }) {
+  const handleCopyTurn = async () => {
+    const content = messageItem.content?.trim()
+    if (!content) return
+    try {
+      await navigator.clipboard.writeText(content)
+      appMessage.success('已复制消息内容')
+    } catch {
+      appMessage.error('复制失败，请手动选择复制')
+    }
+  }
   return (
     <article className={`chat-turn chat-turn-${messageItem.role}`}>
       <div className="chat-turn-body">
-        <div className="chat-turn-bubble">
+        <div className={`chat-turn-bubble chat-message-bubble${isReaskTarget ? ' is-reask-target' : ''}`}>
           {messageItem.role === 'assistant' ? (
             <AssistantTurnTimeline
               blocks={messageItem.turn_blocks}
@@ -1841,38 +2049,76 @@ const ChatHistoryTurn = memo(function ChatHistoryTurn({
           )}
         </div>
         <div className="chat-turn-meta">
-          <span>
-            {messageAuthorLabel(messageItem, currentUserId)}
-            {messageItem.role === 'assistant' && messageItem.model_usage && (
-              <>
-                {' · '}
-                <Popover
-                  content={<ModelUsageDetails usage={messageItem.model_usage} />}
-                  classNames={{ root: 'chat-model-usage-popover', container: 'chat-model-usage-container' }}
-                  color="var(--app-surface-raised)"
-                  placement="top"
-                  trigger={['hover', 'click']}
-                >
-                  <button type="button" className="chat-turn-model-usage" aria-label="查看本轮模型用量">
-                    {modelUsageLabel(messageItem.model_usage)}
-                  </button>
-                </Popover>
-              </>
-            )}
-            {' · '}{formatMessageTime(messageItem.created_at)}
+          <span className="chat-turn-meta-primary">
+            <span className="chat-turn-meta-author">{messageAuthorLabel(messageItem, currentUserId)}</span>
+            <span className="chat-turn-meta-sep" aria-hidden="true">·</span>
+            <span className="chat-turn-meta-time">{formatMessageTime(messageItem.created_at)}</span>
           </span>
-          {messageItem.role === 'user' && (
-            <Tooltip title="从这条要求回退并重新提问">
-              <Button
-                className="chat-edit-request"
-                aria-label="从这条要求重新提问"
-                type="text"
-                size="small"
-                icon={<EditOutlined />}
-                disabled={editingDisabled}
-                onClick={() => onEditRequest(messageItem)}
-              />
-            </Tooltip>
+          {messageItem.role === 'assistant' && messageItem.model_usage && (() => {
+            const usage = messageItem.model_usage
+            const values = modelUsageValues(usage)
+            return (
+              <Popover
+                content={<ModelUsageDetails usage={usage} />}
+                classNames={{ root: 'chat-model-usage-popover', container: 'chat-model-usage-container' }}
+                color="var(--app-surface-raised)"
+                placement="top"
+                trigger={['hover', 'click']}
+              >
+                <button
+                  type="button"
+                  className="chat-turn-model-usage"
+                  aria-label="查看本轮模型用量"
+                  title={modelUsageLabel(usage)}
+                >
+                  <span className="chat-turn-model-usage-name">{values.modelNames}</span>
+                  {usage.usage_reported ? (
+                    <>
+                      <span className="chat-turn-meta-sep" aria-hidden="true">·</span>
+                      <span className="chat-turn-model-usage-stat">{values.callCount}次</span>
+                      <span className="chat-turn-meta-sep" aria-hidden="true">·</span>
+                      <span className="chat-turn-model-usage-stat">{formatModelUsageTokens(values.totalTokens)}</span>
+                      <span className="chat-turn-meta-sep" aria-hidden="true">·</span>
+                      <span className="chat-turn-model-usage-cache">缓存{values.cacheHitRate}%</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="chat-turn-meta-sep" aria-hidden="true">·</span>
+                      <span className="chat-turn-model-usage-stat">Token 未返回</span>
+                    </>
+                  )}
+                </button>
+              </Popover>
+            )
+          })()}
+          {(messageItem.content?.trim() || messageItem.role === 'user') && (
+            <span className="chat-turn-meta-actions">
+              {messageItem.content?.trim() && (
+                <Tooltip title="复制内容">
+                  <Button
+                    className="chat-copy-message"
+                    aria-label="复制消息内容"
+                    type="text"
+                    size="small"
+                    icon={<CopyOutlined />}
+                    onClick={() => void handleCopyTurn()}
+                  />
+                </Tooltip>
+              )}
+              {messageItem.role === 'user' && (
+                <Tooltip title="从这条要求回退并重新提问">
+                  <Button
+                    className="chat-edit-request"
+                    aria-label="从这条要求重新提问"
+                    type="text"
+                    size="small"
+                    icon={<EditOutlined />}
+                    disabled={editingDisabled}
+                    onClick={() => onEditRequest(messageItem)}
+                  />
+                </Tooltip>
+              )}
+            </span>
           )}
         </div>
       </div>
@@ -1980,7 +2226,7 @@ function streamingLabel(blocks: AssistantTurnBlock[], streamText: string): strin
   if (runningTool) return runningTool.preparing ? `正在准备${toolLabel(runningTool)}` : toolLabel(runningTool)
   for (let index = blocks.length - 1; index >= 0; index -= 1) {
     const block = blocks[index]
-    if (block.type === 'thought' && block.state === 'active') return 'Thinking'
+    if (block.type === 'thought' && block.state === 'active') return '正在思考'
     if (block.type === 'content' && block.state === 'active') return '正在生成回复'
   }
   return streamText ? '正在生成回复' : '正在处理中'
@@ -2029,7 +2275,15 @@ function isTaskPlanTool(tool: ToolExecution | null | undefined): tool is ToolExe
   return tool?.name === 'update_task_plan' && tool.activity?.kind === 'plan'
 }
 
-export function AgentRunNotice({ notice }: { notice: ChatRunNotice }) {
+export function AgentRunNotice({
+  notice,
+  onOpenModelSettings,
+  onRetry,
+}: {
+  notice: ChatRunNotice
+  onOpenModelSettings?: () => void
+  onRetry?: () => void
+}) {
   const [detailExpanded, setDetailExpanded] = useState(false)
   const [retryRemainingSeconds, setRetryRemainingSeconds] = useState<number | null>(null)
   const retryLabel = notice.kind === 'retrying' && notice.attempt && notice.maxAttempts
@@ -2049,7 +2303,7 @@ export function AgentRunNotice({ notice }: { notice: ChatRunNotice }) {
     const deadline = notice.retryStartedAtMs + Math.max(0, notice.retryDelaySeconds) * 1000
     const update = () => {
       const remaining = Math.max(0, deadline - Date.now()) / 1000
-      setRetryRemainingSeconds(Math.ceil(remaining * 100) / 100)
+      setRetryRemainingSeconds(remaining <= 0 ? 0 : Math.ceil(remaining))
       if (remaining <= 0) stopTimer()
     }
     let timer: number | null = null
@@ -2063,7 +2317,7 @@ export function AgentRunNotice({ notice }: { notice: ChatRunNotice }) {
       stopTimer()
       update()
       if (document.visibilityState === 'visible' && deadline > Date.now()) {
-        timer = window.setInterval(update, 100)
+        timer = window.setInterval(update, 500)
       }
     }
     syncTimer()
@@ -2087,7 +2341,7 @@ export function AgentRunNotice({ notice }: { notice: ChatRunNotice }) {
     : null
   const formattedRetryRemaining = retryRemainingSeconds === null
     ? notice.phase === 'attempting' ? '正在请求，等待响应' : ''
-    : retryRemainingSeconds <= 0 ? '等待时间已到，正在确认请求进度' : `${retryRemainingSeconds.toFixed(2).replace(/\.?(0+)$/, '')} 秒后重试`
+    : retryRemainingSeconds <= 0 ? '等待时间已到，正在确认请求进度' : `${Math.ceil(retryRemainingSeconds)} 秒后重试`
   const fullDetail = formattedError
     ? formattedError.summary
     : formattedRetryRemaining ? `${detail.replace(/[。；;]+$/u, '')}；${formattedRetryRemaining}。` : detail
@@ -2113,7 +2367,23 @@ export function AgentRunNotice({ notice }: { notice: ChatRunNotice }) {
         <div className="chat-run-notice-title">
           <strong>{formattedError ? formattedError.title : notice.title}</strong>
           {formattedError?.suggestSwitchModel && (
-            <Tag color="orange" className="friendly-error-switch-tag">建议更换模型或供应商</Tag>
+            onOpenModelSettings ? (
+              <Tag
+                color="orange"
+                className="friendly-error-switch-tag"
+                style={{ cursor: 'pointer' }}
+                onClick={onOpenModelSettings}
+              >
+                建议更换模型或供应商
+              </Tag>
+            ) : (
+              <Tag color="orange" className="friendly-error-switch-tag">建议更换模型或供应商</Tag>
+            )
+          )}
+          {notice.kind === 'error' && onRetry && (
+            <Button size="small" type="link" onClick={onRetry} style={{ paddingInline: 4, height: 'auto' }}>
+              重新发送
+            </Button>
           )}
           {retryLabel && <span>{retryLabel}</span>}
         </div>
@@ -2249,7 +2519,7 @@ function UserMessageContent({
 }) {
   const referencedElements = new Set<number>()
   const referencedTemplates = visibleTemplateReferenceIndexes(content, templates.length)
-  const parts = content.split(/(@元素\d+|@组件\d+)/g)
+  const parts = content.split(/(@元素\d+|@组件\d+|@图片\d+)/g)
   return (
     <>
       {parts.map((part, index) => {
@@ -2262,6 +2532,18 @@ function UserMessageContent({
           return (
             <Tooltip key={`${part}-${index}`} title={<ElementRenderPreview html={element.html} />}>
               <Tag className="selected-element-tag">@元素{referenceIndex + 1} &lt;{element.tag_name}&gt;</Tag>
+            </Tooltip>
+          )
+        }
+
+        const imageMatch = /^@图片(\d+)$/.exec(part)
+        if (imageMatch) {
+          const imageIndex = Number(imageMatch[1]) - 1
+          const image = images[imageIndex]
+          if (!image) return <span key={`${part}-${index}`}>{part}</span>
+          return (
+            <Tooltip key={`${part}-${index}`} title={image.filename}>
+              <Tag icon={<PictureOutlined />} className="selected-element-tag">@图片{imageIndex + 1}</Tag>
             </Tooltip>
           )
         }
@@ -2654,12 +2936,15 @@ function ProcessArchiveLabel({ blocks }: { blocks: AssistantTurnBlock[] }) {
   const toolCount = tools.length
   const editTools = tools.filter((tool) => ['apply_html_patch', 'replace_document', 'edit_file', 'apply_patch', 'write_file'].includes(tool.name))
   const latestFailedEdit = editTools.at(-1)?.status === 'error'
+  const hasSuccessfulEdit = editTools.some((tool) => tool.status === 'success') || tools.some((tool) => Boolean(tool.html_changed))
   const summary = toolCount > 0
     ? latestFailedEdit
       ? editTools.some((tool) => tool.status === 'success')
         ? '本轮排版部分完成，最后一项修改失败'
         : '本轮排版未完成，修改未写入文档'
-      : `编辑了推文，执行了 ${toolCount} 项操作`
+      : hasSuccessfulEdit
+        ? `更新了推文，执行了 ${toolCount} 项操作`
+        : `分析并检查了推文，执行了 ${toolCount} 项操作`
     : thoughtCount > 0
       ? `完成了 ${thoughtCount} 段思考`
       : '完成了本轮操作'
@@ -3302,7 +3587,7 @@ function useLiveThoughtDuration(isThinking: boolean, startedAtMs?: number): numb
       stopTimer()
       update()
       if (document.visibilityState === 'visible') {
-        timer = window.setInterval(update, 100)
+        timer = window.setInterval(update, 1000)
       }
     }
     syncTimer()

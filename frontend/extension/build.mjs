@@ -13,6 +13,7 @@ const downloadFileName = 'layout-capture-extension.zip'
 const downloadMetadataFileName = 'layout-capture-extension.json'
 const rawAppOrigin = process.env.LAYOUT_CAPTURE_APP_ORIGIN || 'http://localhost:5173'
 const productionBuild = process.env.LAYOUT_CAPTURE_BUILD_MODE === 'production'
+const includeLocalhost = process.env.LAYOUT_CAPTURE_INCLUDE_LOCALHOST === '1'
 
 function validateAppOrigin(rawValue) {
   let url
@@ -41,6 +42,11 @@ if (!productionBuild) {
   if (developmentUrl.hostname === 'localhost' || developmentUrl.hostname === '127.0.0.1') {
     developmentUrl.hostname = developmentUrl.hostname === 'localhost' ? '127.0.0.1' : 'localhost'
     appOrigins.push(developmentUrl.origin)
+  }
+}
+if (includeLocalhost) {
+  for (const localOrigin of ['http://localhost:5173', 'http://127.0.0.1:5173']) {
+    if (!appOrigins.includes(localOrigin)) appOrigins.push(localOrigin)
   }
 }
 const entries = ['appBridge', 'wechatCapture', 'background', 'popup']

@@ -62,6 +62,26 @@ describe('WeChat layout capture extraction', () => {
     expect(capture.sourceHtml).not.toContain('<img')
   })
 
+  it('drops assets on a removed image while keeping shared assets still referenced by the article', () => {
+    const failedUrl = 'https://mmbiz.qpic.cn/a/failed.png'
+    const orphanUrl = 'https://mmbiz.qpic.cn/a/orphan.png'
+    const sharedUrl = 'https://mmbiz.qpic.cn/a/shared.png'
+    document.body.innerHTML = `
+      <div id="js_content">
+        <img src="${failedUrl}" style="background-image:url(${orphanUrl});mask-image:url(${sharedUrl})">
+        <p style="background-image:url(${sharedUrl})">正文</p>
+      </div>`
+
+    const draft = createCaptureDraft(document, articleUrl, 'web_article_import')
+    expect(draft.assets.map((asset) => asset.url)).toEqual([failedUrl, orphanUrl, sharedUrl])
+    const capture = finalizeCaptureDraft(draft.draftId, [draft.assets[0]!.assetId])
+
+    expect(capture.activeAssetIds).toEqual([draft.assets[2]!.assetId])
+    expect(capture.omittedAssetCount).toBe(2)
+    expect(capture.sourceHtml).not.toContain(draft.assets[1]!.assetId)
+    expect(capture.sourceHtml).toContain(draft.assets[2]!.assetId)
+  })
+
   it('captures the article cover first and deduplicates it with a body image for link import', () => {
     document.head.innerHTML = '<meta property="og:image" content="https://mmbiz.qpic.cn/a/cover.png">'
     document.body.innerHTML = `

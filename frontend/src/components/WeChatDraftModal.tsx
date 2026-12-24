@@ -23,9 +23,9 @@ import {
   Tag,
   Tooltip,
   Upload,
-  message,
 } from 'antd'
-import { HistoryOutlined, SendOutlined, UploadOutlined } from '@ant-design/icons'
+import { CopyOutlined, HistoryOutlined, SendOutlined, UploadOutlined } from '@ant-design/icons'
+import { appMessage } from '../theme/appFeedback'
 import { documentsApi, type WeChatDraftPushProgressEvent } from '../api/documents'
 import { ApiError } from '../api/client'
 import { wechatAccountsApi } from '../api/wechatAccounts'
@@ -205,7 +205,7 @@ export default function WeChatDraftModal({
   const [history, setHistory] = useState<WeChatDraftRecord[]>([])
   const [loadingHistory, setLoadingHistory] = useState(false)
   const [availableAccounts, setAvailableAccounts] = useState<WeChatAvailableAccount[]>([])
-  const [refreshingData, setRefreshingData] = useState(open)
+  const [refreshingData, setRefreshingData] = useState(false)
   const [refreshError, setRefreshError] = useState<string | null>(null)
   const [refreshKey, setRefreshKey] = useState(0)
   const [saving, setSaving] = useState(false)
@@ -241,14 +241,17 @@ export default function WeChatDraftModal({
       if (ownsOperation()) setHistory(result)
     } catch (err) {
       if (!ownsOperation()) return
-      message.error(err instanceof ApiError ? String(err.detail) : '加载草稿记录失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载草稿记录失败')
     } finally {
       if (ownsOperation()) setLoadingHistory(false)
     }
   }, [documentId, ownsOperation])
 
   useEffect(() => {
-    if (!open || disabled || pushInFlightRef.current) return
+    if (!open || disabled || pushInFlightRef.current) {
+      setRefreshingData(false)
+      return
+    }
     let cancelled = false
 
     setCropMode('pic_crop_235_1')
@@ -277,7 +280,13 @@ export default function WeChatDraftModal({
         form.setFieldsValue({
           ...next,
           only_fans_can_comment: Boolean(next.need_open_comment && next.only_fans_can_comment),
-          account_id: nextAccounts[0]?.id,
+          account_id: (() => {
+            try {
+              const savedId = Number(window.localStorage.getItem('yibanpaiban-last-wechat-account-id'))
+              if (nextAccounts.some((acc) => acc.id === savedId)) return savedId
+            } catch { /* ignore */ }
+            return nextAccounts[0]?.id
+          })(),
         })
       } catch (err) {
         if (cancelled) return
@@ -339,11 +348,18 @@ export default function WeChatDraftModal({
       const updated = await documentsApi.update(documentId, { title: next.title, wechat_metadata: next })
       if (!ownsOperation()) return null
       onMetadataSaved(updated.wechat_metadata, updated.title)
-      message.success('公众号草稿信息已保存')
+      appMessage.success('公众号草稿信息已保存')
       return updated.wechat_metadata
     } catch (err) {
       if (!ownsOperation()) return null
-      if (err instanceof ApiError) message.error(String(err.detail))
+      if (err instanceof ApiError) {
+        appMessage.error(String(err.detail))
+      } else if (err && typeof err === 'object' && 'errorFields' in err) {
+        const fields = (err as { errorFields?: Array<{ name?: Array<string | number>; errors?: string[] }> }).errorFields
+        const first = fields?.[0]
+        if (first?.name) form.scrollToField(first.name)
+        appMessage.warning(first?.errors?.[0] || '请先完善标红的必填信息（如标题与封面）')
+      }
       return null
     } finally {
       if (ownsOperation()) setSaving(false)
@@ -368,6 +384,7 @@ export default function WeChatDraftModal({
       ].slice(-8))
     }
     try {
+      hasAutoScrolledProgressRef.current = false
       pushInFlightRef.current = true
       setSending(true)
       setDraftPushProgress(progress)
@@ -375,6 +392,7 @@ export default function WeChatDraftModal({
       const syncValues = await form.validateFields(['account_id'])
       if (!ownsOperation()) return
       const accountId = Number(syncValues.account_id)
+      try { window.localStorage.setItem('yibanpaiban-last-wechat-account-id', String(accountId)) } catch { /* ignore */ }
       updateProgress({ stage: 'metadata', percent: 9, detail: '目标公众号已确认，正在保存微信标题、封面与评论设置…' })
       const next = await saveMetadata()
       if (!ownsOperation()) return
@@ -398,7 +416,7 @@ export default function WeChatDraftModal({
       if (!ownsOperation()) return
       onDocumentRefreshed(refreshedDocument)
       updateProgress({ stage: 'completed', percent: 100, detail: `${completedVerb}，推送记录已刷新`, status: 'success' })
-      message.success(result.sync_mode === 'update'
+      appMessage.success(result.sync_mode === 'update'
         ? `已覆盖「${result.account_name}」草稿箱中的目标图文`
         : `已创建草稿，可在「${result.account_name}」草稿箱查看`)
     } catch (err) {
@@ -406,7 +424,7 @@ export default function WeChatDraftModal({
       const detail = err instanceof ApiError ? String(err.detail) : err instanceof Error ? err.message : '创建公众号草稿失败'
       updateProgress({ ...progress, detail: `同步失败：${detail}`, status: 'exception' })
       await loadHistory()
-      message.error(detail)
+      appMessage.error(detail)
     } finally {
       if (ownsOperation()) {
         setSending(false)
@@ -427,10 +445,10 @@ export default function WeChatDraftModal({
       })
       coverImageDimensionsRef.current = null
       setCrop(undefined)
-      message.success('封面已上传')
+      appMessage.success('封面已上传')
     } catch (err) {
       if (!ownsOperation()) return
-      message.error(err instanceof ApiError ? String(err.detail) : '封面上传失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '封面上传失败')
     } finally {
       if (ownsOperation()) setUploadingCover(false)
     }
@@ -507,10 +525,13 @@ export default function WeChatDraftModal({
       wrapClassName="wechat-draft-modal-wrap"
       width={760}
       destroyOnHidden
-      onCancel={onClose}
+      closable={!sending}
+      maskClosable={!sending}
+      keyboard={!sending}
+      onCancel={sending ? undefined : onClose}
       footer={(
         <Space className="wechat-draft-footer-actions" wrap>
-          <Button onClick={onClose}>关闭</Button>
+          <Button disabled={sending} onClick={onClose}>关闭</Button>
           {refreshError && <Button onClick={() => setRefreshKey((value) => value + 1)}>重新加载</Button>}
           <Button loading={saving} disabled={interactionDisabled || sending || uploadingCover} onClick={() => void saveMetadata()}>保存信息</Button>
           <Button
@@ -543,10 +564,10 @@ export default function WeChatDraftModal({
         </Space>
       )}
     >
-      {refreshingData && <Alert type="info" showIcon message="正在刷新文章、封面和公众号信息…" style={{ marginBottom: 16 }} />}
+      {refreshingData && <Alert type="info" showIcon title="正在刷新文章、封面和公众号信息…" style={{ marginBottom: 16 }} />}
       {refreshError && <FriendlyErrorAlert error={refreshError} context="wechat" title="刷新推送信息失败" fallbackSummary="刷新推送信息失败，请重新加载后再试。" style={{ marginBottom: 16 }} />}
-      {disabled && <Alert type="warning" showIcon message="正文有未保存修改，请先保存后再推送，以确保草稿使用当前内容。" style={{ marginBottom: 16 }} />}
-      {!refreshingData && availableAccounts.length === 0 && <Alert type="warning" showIcon message="暂无可用公众号账号。请联系管理员配置账号并授予推送权限。" style={{ marginBottom: 16 }} />}
+      {disabled && <Alert type="warning" showIcon title="正文有未保存修改，请先保存后再推送，以确保草稿使用当前内容。" style={{ marginBottom: 16 }} />}
+      {!refreshingData && !refreshError && !disabled && availableAccounts.length === 0 && <Alert type="warning" showIcon title="暂无可用公众号账号。请联系管理员配置账号并授予推送权限。" style={{ marginBottom: 16 }} />}
       <Form
         form={form}
         disabled={interactionDisabled || sending || uploadingCover}
@@ -562,7 +583,7 @@ export default function WeChatDraftModal({
         <Alert
           type="info"
           showIcon
-          message={loadingHistory
+          title={loadingHistory
             ? '正在读取本篇同步记录…'
             : latestSuccessfulDraft
               ? `本次同步将自动覆盖该公众号最近一次成功草稿（${formatBeijingTime(latestSuccessfulDraft.created_at)}）。`
@@ -583,7 +604,9 @@ export default function WeChatDraftModal({
         <Form.Item name="content_source_url" label="原文链接" rules={[{ type: 'url', message: '请输入以 http:// 或 https:// 开头的链接' }]}>
           <Input placeholder="https://example.com/article" />
         </Form.Item>
-        <Form.Item name="cover_url" hidden rules={[{ required: true, message: '请上传封面' }]}><Input /></Form.Item>
+        <Form.Item name="cover_url" rules={[{ required: true, message: '请先上传文章封面图' }]} style={{ marginBottom: 4 }}>
+          <Input type="hidden" />
+        </Form.Item>
         <Form.Item name="pic_crop_235_1" hidden><Input /></Form.Item>
         <Form.Item name="pic_crop_1_1" hidden><Input /></Form.Item>
         <div className="wechat-cover-section">
@@ -595,7 +618,7 @@ export default function WeChatDraftModal({
               disabled={interactionDisabled || uploadingCover}
               beforeUpload={(file) => {
                 if (file.size > 10 * 1024 * 1024) {
-                  message.error('封面不能超过 10MB')
+                  appMessage.error('封面不能超过 10MB')
                   return Upload.LIST_IGNORE
                 }
                 return true
@@ -633,7 +656,7 @@ export default function WeChatDraftModal({
               </div>
               <div className="wechat-cover-cropper">
                 <ReactCrop
-                  key={`${coverUrl}:${cropMode}`}
+                  key={coverUrl}
                   className="wechat-cover-selection"
                   crop={crop}
                   aspect={cropAspect}
@@ -682,7 +705,22 @@ export default function WeChatDraftModal({
                       <span>{formatBeijingTime(item.created_at)}</span>
                     </Space>
                     <div>{item.article_title}</div>
-                    {item.status === 'succeeded' && item.media_id && <div className="wechat-draft-history-detail">media_id: {item.media_id}</div>}
+                    {item.status === 'succeeded' && item.media_id && (
+                      <div className="wechat-draft-history-detail" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <span>media_id: {item.media_id}</span>
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<CopyOutlined />}
+                          aria-label="复制 media_id"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(item.media_id ?? '')
+                              .then(() => appMessage.success('已复制 media_id'))
+                              .catch(() => appMessage.error('复制失败'))
+                          }}
+                        />
+                      </div>
+                    )}
                     {item.status === 'failed' && (
                       <div className="wechat-draft-history-error">
                         <FriendlyErrorAlert error={item.error_message} context="wechat" title="同步失败" compact />

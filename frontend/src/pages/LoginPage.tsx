@@ -1,15 +1,21 @@
 import { useState } from 'react'
-import { Button, Form, Input, message, Typography } from 'antd'
+import { Alert, Button, Dropdown, Form, Input, Typography } from 'antd'
+import type { MenuProps } from 'antd'
 import {
   ArrowRightOutlined,
+  DesktopOutlined,
   InfoCircleOutlined,
   LockOutlined,
+  MoonOutlined,
+  SunOutlined,
   UserOutlined,
 } from '@ant-design/icons'
 import { useNavigate } from 'react-router'
 import { api, ApiError } from '../api/client'
 import { useAuthStore } from '../store/authStore'
 import { brandingAssetUrl, useAppBranding } from '../brand/appBranding'
+import { appMessage } from '../theme/appFeedback'
+import { useAppTheme } from '../theme/appTheme'
 import type { TokenResponse, User } from '../types'
 
 const { Title, Text } = Typography
@@ -18,21 +24,59 @@ export default function LoginPage() {
   const navigate = useNavigate()
   const setAuth = useAuthStore((s) => s.setAuth)
   const { branding } = useAppBranding()
+  const { preference, resolvedTheme, setPreference } = useAppTheme()
   const [loading, setLoading] = useState(false)
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
+
+  const themeMenu: MenuProps = {
+    selectable: true,
+    selectedKeys: [preference],
+    items: [
+      { key: 'light', icon: <SunOutlined />, label: '浅色模式' },
+      { key: 'dark', icon: <MoonOutlined />, label: '暗黑模式' },
+      { key: 'system', icon: <DesktopOutlined />, label: '跟随系统' },
+    ],
+    onClick: ({ key }) => {
+      if (key === 'light' || key === 'dark' || key === 'system') {
+        setPreference(key)
+      }
+    },
+  }
+
+  const themeIcon = preference === 'system'
+    ? <DesktopOutlined />
+    : resolvedTheme === 'dark'
+      ? <MoonOutlined />
+      : <SunOutlined />
+
+  const themeLabel = preference === 'system'
+    ? '跟随系统'
+    : resolvedTheme === 'dark'
+      ? '暗黑'
+      : '浅色'
 
   const onFinish = async (values: { username: string; password: string }) => {
     setLoading(true)
+    setErrorMessage(null)
     try {
       const token = await api.post<TokenResponse>('/auth/login', values)
       const meResponse = await fetch('/api/auth/me', {
         headers: { Authorization: `Bearer ${token.access_token}` },
       })
+      if (!meResponse.ok) {
+        throw new Error('获取用户信息失败')
+      }
       const user: User = await meResponse.json()
       setAuth(token.access_token, user)
       navigate('/')
     } catch (err) {
-      const detail = err instanceof ApiError ? String(err.detail) : '登录失败，请检查网络连接'
-      message.error(detail)
+      const detail = err instanceof ApiError
+        ? String(err.detail)
+        : err instanceof Error && err.message
+          ? err.message
+          : '登录失败，请检查网络连接'
+      setErrorMessage(detail)
+      appMessage.error(detail)
     } finally {
       setLoading(false)
     }
@@ -40,6 +84,13 @@ export default function LoginPage() {
 
   return (
     <div className="login-page">
+      <div className="login-theme-toggle">
+        <Dropdown menu={themeMenu} trigger={['click']} placement="bottomRight">
+          <Button icon={themeIcon} aria-label="切换主题模式">
+            {themeLabel}
+          </Button>
+        </Dropdown>
+      </div>
       <main className="login-shell">
         <section className="login-story" aria-label="品牌信息">
           <div className="login-story-topline">
@@ -67,6 +118,16 @@ export default function LoginPage() {
             <Title id="login-title" level={2}>欢迎回来</Title>
             <Text className="login-form-subtitle">登录后继续你的创作</Text>
           </div>
+          {errorMessage && (
+            <Alert
+              type="error"
+              showIcon
+              closable
+              title={errorMessage}
+              onClose={() => setErrorMessage(null)}
+              style={{ marginBottom: 16 }}
+            />
+          )}
           <Form
             layout="vertical"
             onFinish={onFinish}

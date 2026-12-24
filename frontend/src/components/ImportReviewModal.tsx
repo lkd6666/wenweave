@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Alert, Modal, Progress, Spin, Tag } from 'antd'
+import { Alert, Button, Modal, Progress, Spin, Tag } from 'antd'
 import { FriendlyErrorAlert } from './FriendlyErrorAlert'
-import { FilePdfOutlined, FileTextOutlined, FileWordOutlined } from '@ant-design/icons'
+import { FilePdfOutlined, FileTextOutlined, FileWordOutlined, ReloadOutlined } from '@ant-design/icons'
 import type { DirectImportProgress } from '../imports/directImportUpload'
 import { parseImportFile } from '../imports/documentImportParser'
 import { createParsedImportPreview } from '../imports/parsedImportPreview'
@@ -25,6 +25,7 @@ export default function ImportReviewModal({ file, open, importing, progress, imp
   const [previewError, setPreviewError] = useState('')
   const [loadingPreview, setLoadingPreview] = useState(false)
   const [preparedImport, setPreparedImport] = useState<ParsedImport | null>(null)
+  const [retryNonce, setRetryNonce] = useState(0)
   const extension = file?.name.split('.').pop()?.toLowerCase()
   const isPdf = extension === 'pdf'
   const isMarkdown = extension === 'md'
@@ -55,8 +56,10 @@ export default function ImportReviewModal({ file, open, importing, progress, imp
         setPreparedImport(parsed)
         setParsedHtml(preview.html || '<p>未读取到可预览的正文内容。</p>')
       })
-      .catch(() => {
-        if (active) setPreviewError(`无法在浏览器中预览该 ${fileTypeLabel} 文件。`)
+      .catch((err) => {
+        if (!active) return
+        const detail = err instanceof Error && err.message.trim() ? err.message.trim() : ''
+        setPreviewError(detail || `未能读取该 ${fileTypeLabel} 文件内容，请确认文件未损坏或未加密后重试。`)
       })
       .finally(() => {
         if (active) setLoadingPreview(false)
@@ -66,7 +69,7 @@ export default function ImportReviewModal({ file, open, importing, progress, imp
       controller.abort()
       preview?.revoke()
     }
-  }, [file, fileTypeLabel, isPdf, open])
+  }, [file, fileTypeLabel, isPdf, open, retryNonce])
 
   return (
     <Modal
@@ -74,7 +77,8 @@ export default function ImportReviewModal({ file, open, importing, progress, imp
       open={open}
       width={1060}
       className="import-review-modal"
-      destroyOnClose
+      destroyOnHidden
+      mask={{ closable: !importing }}
       onCancel={onCancel}
       okText="确认导入"
       cancelText={importing ? '取消导入' : '取消'}
@@ -87,10 +91,20 @@ export default function ImportReviewModal({ file, open, importing, progress, imp
         <Tag color={isPdf ? 'red' : isMarkdown ? 'gold' : 'blue'}>{fileTypeLabel}</Tag>
       </div>
       {previewError ? (
-        <Alert type="warning" showIcon message={previewError} />
+        <Alert
+          type="warning"
+          showIcon
+          title={`无法在浏览器中预览该 ${fileTypeLabel} 文件`}
+          description={previewError}
+          action={(
+            <Button size="small" icon={<ReloadOutlined />} onClick={() => setRetryNonce((value) => value + 1)}>
+              重试预览
+            </Button>
+          )}
+        />
       ) : (
         <>
-          {preparedImport?.warnings?.map((warning) => <Alert key={warning} style={{ marginBottom: 12 }} type="warning" showIcon message={warning} />)}
+          {preparedImport?.warnings?.map((warning) => <Alert key={warning} style={{ marginBottom: 12 }} type="warning" showIcon title={warning} />)}
           <div className="import-review-frame">
             {isPdf && pdfUrl ? (
               <iframe title="PDF 原文件预览" src={pdfUrl} className="import-preview-iframe" />

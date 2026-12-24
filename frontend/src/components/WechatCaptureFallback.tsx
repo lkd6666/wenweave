@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Segmented, Spin } from 'antd'
 import { FriendlyErrorAlert } from './FriendlyErrorAlert'
 import {
@@ -38,15 +38,25 @@ export function LayoutCaptureInstallGuide({
 }) {
   const [browser, setBrowser] = useState<CaptureBrowser>(preferredCaptureBrowser)
   const [copied, setCopied] = useState(false)
+  const copiedTimerRef = useRef<number | null>(null)
   const browserName = browser === 'edge' ? 'Edge' : 'Chrome'
   const extensionsPage = browser === 'edge' ? 'edge://extensions' : 'chrome://extensions'
   const loadUnpackedLabel = browser === 'edge' ? '加载解压缩的扩展' : '加载已解压的扩展程序'
+
+  useEffect(() => () => {
+    if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
+  }, [])
 
   const copyExtensionsPage = async () => {
     try {
       if (!navigator.clipboard?.writeText) throw new Error('Clipboard API unavailable')
       await navigator.clipboard.writeText(extensionsPage)
       setCopied(true)
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
+      copiedTimerRef.current = window.setTimeout(() => {
+        setCopied(false)
+        copiedTimerRef.current = null
+      }, 2000)
     } catch {
       window.prompt('复制扩展管理页地址', extensionsPage)
     }
@@ -89,6 +99,10 @@ export function LayoutCaptureInstallGuide({
                 onChange={(value) => {
                   setBrowser(value)
                   setCopied(false)
+                  if (copiedTimerRef.current !== null) {
+                    window.clearTimeout(copiedTimerRef.current)
+                    copiedTimerRef.current = null
+                  }
                 }}
               />
               <code>{extensionsPage}</code>
@@ -138,6 +152,7 @@ export function WechatCaptureFallback({
   purpose,
   onDetect,
   onStart,
+  onCancel,
 }: {
   verification: WechatVerificationDetail
   state: CaptureUiState
@@ -145,15 +160,20 @@ export function WechatCaptureFallback({
   purpose: CapturePurpose
   onDetect: () => void
   onStart: () => void
+  onCancel?: () => void
 }) {
   const actionLabel = purpose === 'web_article_import' ? '在浏览器中验证并导入' : '在浏览器中验证并抓取'
+  const upgradeDescription = purpose === 'web_article_import'
+    ? '当前版本不支持文章链接导入，请按下面步骤更新扩展。'
+    : '当前版本不支持当前模仿排版抓取能力，请按下面步骤更新扩展。'
+
   return (
     <div className="layout-capture-fallback" aria-live="polite">
       <Alert
         type="warning"
         showIcon
         icon={<SafetyCertificateOutlined />}
-        message="微信要求在浏览器中完成验证"
+        title="微信要求在浏览器中完成验证"
         description={verification.message}
       />
       {state === 'checking' && <div className="layout-capture-status"><Spin size="small" /> 正在检测排版采集助手…</div>}
@@ -162,9 +182,9 @@ export function WechatCaptureFallback({
           <Alert
             type="error"
             showIcon
-            message={state === 'upgrade_required' ? '排版采集助手版本过旧' : '未检测到排版采集助手'}
+            title={state === 'upgrade_required' ? '排版采集助手版本过旧' : '未检测到排版采集助手'}
             description={state === 'upgrade_required'
-              ? '当前版本不支持文章链接导入，请按下面步骤更新扩展。'
+              ? upgradeDescription
               : '请按下面的步骤完成安装。安装后无需重新解析文章。'}
           />
           <LayoutCaptureInstallGuide onDetect={onDetect} upgradeRequired={state === 'upgrade_required'} />
@@ -183,6 +203,9 @@ export function WechatCaptureFallback({
           <Button icon={<ExportOutlined />} href={verification.url} target="_blank" rel="noreferrer">打开微信文章</Button>
           {(state === 'ready' || state === 'error') && (
             <Button type="primary" icon={<SafetyCertificateOutlined />} onClick={onStart}>{actionLabel}</Button>
+          )}
+          {(state === 'opening' || state === 'awaiting_verification') && (
+            <Button icon={<ReloadOutlined />} onClick={onCancel ?? onStart}>取消并重试</Button>
           )}
         </div>
       )}

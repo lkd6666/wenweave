@@ -19,9 +19,14 @@ const EXPLICIT_INLINE_MATH_PATTERN = /\\\(([^\n]*?)\\\)/g
 const STANDALONE_BRACKET_PATTERN = /(^|\n)([\t ]*)\[([^\]\n]+)\]([\t ]*)(?=\n|$)/g
 const PARENTHESISED_EXPRESSION_PATTERN = /\(([^()\n]+)\)/g
 const MATH_SIGNAL_PATTERN = /\\[a-zA-Z]+|[A-Za-z]\s*[_^]\s*(?:\{[^}\n]+\}|[A-Za-z0-9]+)/
+// Avoid turning CSS / HTML / code identifiers like (font_size), (line_height), (data_src) into KaTeX subscripts.
+const SNAKE_CASE_IDENTIFIER_PATTERN = /^[a-zA-Z][a-zA-Z0-9]*(?:_[a-zA-Z][a-zA-Z0-9]+)+$/
 
 function isLikelyMath(expression: string): boolean {
-  return MATH_SIGNAL_PATTERN.test(expression)
+  const trimmed = expression.trim()
+  if (!trimmed) return false
+  if (!trimmed.includes('\\') && SNAKE_CASE_IDENTIFIER_PATTERN.test(trimmed)) return false
+  return MATH_SIGNAL_PATTERN.test(trimmed)
 }
 
 /**

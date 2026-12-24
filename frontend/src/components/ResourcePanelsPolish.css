@@ -1,0 +1,187 @@
+/* Component-scoped enhancements for resource panels, crop modal, version history, and import modals */
+
+/* Theme Manager active version badge */
+.theme-manager-version-line {
+  gap: 4px;
+}
+
+.theme-manager-version-line .ant-btn.is-active-version {
+  border-color: var(--app-primary, #1677ff);
+  background: color-mix(in srgb, var(--app-primary, #1677ff) 12%, transparent);
+  color: var(--app-primary, #1677ff);
+  font-weight: 600;
+}
+
+/* Image Crop Modal enhancements */
+.image-crop-canvas {
+  position: relative;
+}
+
+.image-crop-canvas-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--app-surface, #ffffff) 68%, transparent);
+  backdrop-filter: blur(2px);
+}
+
+.image-crop-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--app-text-secondary);
+}
+
+.image-crop-output-size {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  color: var(--app-text);
+}
+
+/* Image Library enhancements */
+.image-library-toolbar-row .ant-select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.image-library-toolbar-row .ant-btn {
+  flex: 0 0 auto;
+}
+
+.image-library-card-apply-wrap {
+  position: relative;
+}
+
+.image-library-card-loading-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background: color-mix(in srgb, var(--app-surface, #ffffff) 82%, transparent);
+  color: var(--app-text);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.image-library-gen-params {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Version History enhancements */
+.version-history-drawer-body {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.version-history-drawer-body > .version-history-layout {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+}
+
+.version-history-detail-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.version-comparison-selectors-with-swap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: end;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.version-comparison-controls-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.version-diff-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--app-text-secondary);
+}
+
+.version-diff-empty {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--app-text-secondary);
+}
+
+@media (max-width: 768px) {
+  .version-comparison-selectors-with-swap {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Layout Imitation & Paste Editor enhancements */
+.layout-paste-editor-wrap {
+  display: grid;
+  gap: 8px;
+}
+
+.layout-paste-editor.is-focused {
+  border-color: var(--app-primary, #1677ff);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-primary, #1677ff) 16%, transparent);
+}
+
+.layout-imitation-assets-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--app-text-secondary);
+}
+
+.layout-imitation-modal-actions-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+.layout-imitation-disabled-reason {
+  font-size: 12px;
+  color: var(--app-text-secondary);
+  text-align: left;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.layout-imitation-modal-actions-buttons {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}

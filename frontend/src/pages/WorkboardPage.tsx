@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Button, Card, Empty, Grid, Progress, Segmented, Skeleton, Space, Table, Tooltip, Typography, message } from 'antd'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Button, Card, Empty, Grid, Progress, Segmented, Skeleton, Space, Spin, Table, Tooltip, Typography } from 'antd'
 import type { TableColumnsType } from 'antd'
 import {
   ArrowDownOutlined,
@@ -17,6 +17,7 @@ import { useNavigate } from 'react-router'
 import { ApiError } from '../api/client'
 import { workboardApi } from '../api/workboard'
 import { useAuthStore } from '../store/authStore'
+import { appMessage } from '../theme/appFeedback'
 import { useAppTheme } from '../theme/appTheme'
 import type { WorkboardData, WorkboardModelRank, WorkboardPeriod, WorkboardUserRank } from '../types'
 
@@ -78,15 +79,22 @@ export default function WorkboardPage() {
   const [period, setPeriod] = useState<WorkboardPeriod>('30d')
   const [data, setData] = useState<WorkboardData | null>(null)
   const [loading, setLoading] = useState(true)
+  const requestSeqRef = useRef(0)
 
   const load = useCallback(async (nextPeriod: WorkboardPeriod = period) => {
+    const seq = ++requestSeqRef.current
     setLoading(true)
     try {
-      setData(await workboardApi.get(nextPeriod))
+      const nextData = await workboardApi.get(nextPeriod)
+      if (seq !== requestSeqRef.current) return
+      setData(nextData)
     } catch (error) {
-      message.error(error instanceof ApiError ? String(error.detail) : '加载工作看板失败')
+      if (seq !== requestSeqRef.current) return
+      appMessage.error(error instanceof ApiError ? String(error.detail) : '加载工作看板失败')
     } finally {
-      setLoading(false)
+      if (seq === requestSeqRef.current) {
+        setLoading(false)
+      }
     }
   }, [period])
 
@@ -204,7 +212,10 @@ export default function WorkboardPage() {
         width: 96,
         responsive: ['xl'],
         render: (value: number) => (
-          <span className="model-calls-mono" style={{ fontSize: 12, color: value > 0 ? '#0284c7' : 'var(--app-text-muted)' }}>
+          <span
+            className={`model-calls-mono${value > 0 ? ' wb-cache-read-value' : ''}`}
+            style={{ fontSize: 12, color: value > 0 ? undefined : 'var(--app-text-muted)' }}
+          >
             <ExactNumber value={value} />
           </span>
         ),
@@ -276,7 +287,7 @@ export default function WorkboardPage() {
   )
 
   return (
-    <main className="admin-page admin-modern-page wb-page">
+    <div className="admin-page admin-modern-page wb-page">
       <header className="admin-modern-header">
         <div className="admin-modern-header-title">
           <Title level={4} style={{ margin: 0 }}>工作看板</Title>
@@ -303,10 +314,17 @@ export default function WorkboardPage() {
               />
             </Tooltip>
           </div>
-          {isAdmin && !isCompact && (
-            <Button icon={<ThunderboltOutlined />} onClick={() => navigate('/admin/concurrency')}>
-              实时监控
-            </Button>
+          {isAdmin && (
+            <Tooltip title={isCompact ? '实时监控' : undefined}>
+              <Button
+                size={isCompact ? 'small' : 'middle'}
+                icon={<ThunderboltOutlined />}
+                aria-label="实时监控"
+                onClick={() => navigate('/admin/concurrency')}
+              >
+                {isCompact ? '监控' : '实时监控'}
+              </Button>
+            </Tooltip>
           )}
         </div>
       </header>
@@ -320,8 +338,9 @@ export default function WorkboardPage() {
           <Empty description="暂无可展示的工作数据" style={{ paddingBlock: 36 }} />
         </Card>
       ) : (
-        <>
-          <section className="wb-hero" aria-label="模型调用指标">
+        <Spin spinning={loading}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <section className="wb-hero" aria-label="模型调用指标">
             <div className="wb-hero-primary">
               <div className="wb-hero-eyebrow">
                 <span>模型调用总量</span>
@@ -682,8 +701,9 @@ export default function WorkboardPage() {
               </Card>
             </div>
           </section>
-        </>
+          </div>
+        </Spin>
       )}
-    </main>
+    </div>
   )
 }

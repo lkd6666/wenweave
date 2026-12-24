@@ -22,6 +22,23 @@ export default function CollapsibleMessage({ children }: { children: ReactNode }
     return () => observer.disconnect()
   }, [children])
 
+  const handleToggle = () => {
+    const content = contentRef.current
+    if (expanded && content) {
+      const scrollContainer = content.closest<HTMLElement>('.chat-messages')
+      const contentTop = content.getBoundingClientRect().top
+      if (scrollContainer) {
+        const containerTop = scrollContainer.getBoundingClientRect().top
+        if (contentTop < containerTop) {
+          scrollContainer.scrollTop = Math.max(0, scrollContainer.scrollTop + (contentTop - containerTop) - 12)
+        }
+      } else if (contentTop < 0) {
+        content.scrollIntoView({ block: 'start' })
+      }
+    }
+    setExpanded(!expanded)
+  }
+
   return (
     <div className={`collapsible-message${collapsed ? ' is-collapsed' : ''}`}>
       <div
@@ -39,13 +56,7 @@ export default function CollapsibleMessage({ children }: { children: ReactNode }
           icon={expanded ? <UpOutlined /> : <DownOutlined />}
           aria-expanded={expanded}
           aria-controls={contentId}
-          onClick={() => {
-            const content = contentRef.current
-            if (expanded && content && content.getBoundingClientRect().top < 0) {
-              content.scrollIntoView({ block: 'start' })
-            }
-            setExpanded(!expanded)
-          }}
+          onClick={handleToggle}
         >
           {expanded ? '收起' : '展开全文'}
         </Button>

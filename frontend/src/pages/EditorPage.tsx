@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react'
-import { Alert, Button, Drawer, Grid, Input, Modal, Popconfirm, Popover, Progress, Segmented, Slider, Space, Switch, Tooltip, message } from 'antd'
-import { AppstoreOutlined, ArrowLeftOutlined, BulbOutlined, CloudDownloadOutlined, CopyOutlined, EditOutlined, FileSearchOutlined, HistoryOutlined, LinkOutlined, MoonOutlined, MoreOutlined, RedoOutlined, ReloadOutlined, SafetyCertificateOutlined, SaveOutlined, SelectOutlined, SendOutlined, UndoOutlined } from '@ant-design/icons'
+import { Alert, Button, Drawer, Dropdown, Grid, Input, Modal, Popconfirm, Popover, Progress, Segmented, Slider, Space, Switch, Tooltip, message } from 'antd'
+import { AppstoreOutlined, ArrowLeftOutlined, BulbOutlined, CloudDownloadOutlined, CopyOutlined, EditOutlined, FileSearchOutlined, HistoryOutlined, LinkOutlined, MenuFoldOutlined, MenuUnfoldOutlined, MoonOutlined, MoreOutlined, RedoOutlined, ReloadOutlined, SafetyCertificateOutlined, SaveOutlined, SelectOutlined, SendOutlined, UndoOutlined } from '@ant-design/icons'
 import { useNavigate, useParams } from 'react-router'
 import ChatPanel, { type ChatRunNotice, type QueuedChatMessage, type ReaskConflictNotice } from '../components/ChatPanel'
 import type { UserQuestionAnswer } from '../components/UserQuestionPanel'
@@ -24,6 +24,7 @@ import { ApiError } from '../api/client'
 import { abortableDelay, isRetryable, retryDelayMs } from '../utils/retry'
 import { retryNotice } from '../utils/retryNotice'
 import { showFriendlyErrorToast } from '../utils/friendlyErrorFeedback'
+import { appModal } from '../theme/appFeedback'
 import type { UploadProgress } from '../api/client'
 import { runImageUploads } from '../utils/imageUpload'
 import useImageUploadProgress from '../hooks/useImageUploadProgress'
@@ -486,11 +487,40 @@ export default function EditorPage() {
   const [saving, setSaving] = useState(false)
   const [materializingTemplateImages, setMaterializingTemplateImages] = useState(false)
   const [localizingArticleImages, setLocalizingArticleImages] = useState(false)
-  const [chatPaneWidth, setChatPaneWidth] = useState<number | null>(null)
+  const [chatPaneWidth, setChatPaneWidth] = useState<number | null>(() => {
+    try {
+      const raw = Number(window.localStorage.getItem('yibanpaiban-editor-chat-width'))
+      return Number.isFinite(raw) && raw >= 280 && raw <= 680 ? raw : null
+    } catch {
+      return null
+    }
+  })
   const [resizingChatPane, setResizingChatPane] = useState(false)
-  const [resourcePaneWidth, setResourcePaneWidth] = useState<number | null>(null)
+  const [chatCollapsed, setChatCollapsed] = useState<boolean>(() => {
+    try { return window.localStorage.getItem('yibanpaiban-editor-chat-collapsed') === '1' } catch { return false }
+  })
+  const [resourcePaneWidth, setResourcePaneWidth] = useState<number | null>(() => {
+    try {
+      const raw = Number(window.localStorage.getItem('yibanpaiban-editor-resource-width'))
+      return Number.isFinite(raw) && raw >= 240 && raw <= 600 ? raw : null
+    } catch {
+      return null
+    }
+  })
   const [resizingResourcePane, setResizingResourcePane] = useState(false)
-  const [resourceCollapsed, setResourceCollapsed] = useState(false)
+  const [resourceCollapsed, setResourceCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('yibanpaiban-editor-resource-collapsed') === '1'
+    } catch {
+      return false
+    }
+  })
+  const savedTitleRef = useRef('')
+  const previousPreviewModeBeforeDarkRef = useRef<PreviewMode>('browse')
+  const [openingShare, setOpeningShare] = useState(false)
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null)
+  const [saveConflictOpen, setSaveConflictOpen] = useState(false)
+  const saveConflictActiveRef = useRef(false)
   const [resourceDrawerOpen, setResourceDrawerOpen] = useState(false)
   const [mobileActionsDrawerOpen, setMobileActionsDrawerOpen] = useState(false)
   const [activeResourceTab, setActiveResourceTab] = useState<ResourceTab>('templates')
@@ -770,6 +800,21 @@ export default function EditorPage() {
     })
   }, [activeChatSessionId, chatSubmitting, chatTexts.items, composerTemplates, contextDraft, docId, loading, pendingReaskMessageId])
 
+  useEffect(() => {
+    try { window.localStorage.setItem('yibanpaiban-editor-chat-collapsed', chatCollapsed ? '1' : '0') } catch { /* ignore */ }
+  }, [chatCollapsed])
+  useEffect(() => {
+    try { window.localStorage.setItem('yibanpaiban-editor-resource-collapsed', resourceCollapsed ? '1' : '0') } catch { /* ignore */ }
+  }, [resourceCollapsed])
+
+  // Clear pendingReaskMessageId when the user clears all composer text and attachments.
+  useEffect(() => {
+    if (!pendingReaskMessageId) return
+    if (!contextDraft.trim() && !chatTexts.items.length && !composerTemplates.length && !chatImages.length && !selectedElements.length) {
+      setPendingReaskMessageId(null)
+    }
+  }, [chatImages.length, chatTexts.items.length, composerTemplates.length, contextDraft, pendingReaskMessageId, selectedElements.length])
+
   const handleChatPaneResizeStart = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     if (!event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0) || window.matchMedia('(max-width: 720px)').matches) return
     const columns = columnsRef.current
@@ -794,9 +839,11 @@ export default function EditorPage() {
     setResizingChatPane(true)
     const previousUserSelect = document.body.style.userSelect
     document.body.style.userSelect = 'none'
+    let latestWidth: number | null = null
     const updateWidth = (clientX: number) => {
-      const nextWidth = Math.max(MIN_CHAT_PANE_WIDTH, Math.min(maximumWidth, clientX - bounds.left))
-      setChatPaneWidth(Math.round(nextWidth))
+      const nextWidth = Math.round(Math.max(MIN_CHAT_PANE_WIDTH, Math.min(maximumWidth, clientX - bounds.left)))
+      latestWidth = nextWidth
+      columns.style.setProperty('--chat-pane-width', `${nextWidth}px`)
     }
     const handleMove = (moveEvent: PointerEvent) => updateWidth(moveEvent.clientX)
     const finish = () => {
@@ -807,7 +854,12 @@ export default function EditorPage() {
       if (resizer.hasPointerCapture(event.pointerId)) resizer.releasePointerCapture(event.pointerId)
       resizeCleanupRef.current = null
       setResizingChatPane(false)
+      if (latestWidth !== null) {
+        setChatPaneWidth(latestWidth)
+        try { window.localStorage.setItem('yibanpaiban-editor-chat-width', String(latestWidth)) } catch { /* ignore */ }
+      }
     }
+    resizeCleanupRef.current = finish
     window.addEventListener('pointermove', handleMove)
     window.addEventListener('pointerup', finish)
     window.addEventListener('pointercancel', finish)
@@ -837,9 +889,11 @@ export default function EditorPage() {
     setResizingResourcePane(true)
     const previousUserSelect = document.body.style.userSelect
     document.body.style.userSelect = 'none'
+    let latestWidth: number | null = null
     const updateWidth = (clientX: number) => {
-      const nextWidth = Math.max(MIN_RESOURCE_PANE_WIDTH, Math.min(maximumWidth, bounds.right - clientX))
-      setResourcePaneWidth(Math.round(nextWidth))
+      const nextWidth = Math.round(Math.max(MIN_RESOURCE_PANE_WIDTH, Math.min(maximumWidth, bounds.right - clientX)))
+      latestWidth = nextWidth
+      columns.style.setProperty('--resource-pane-width', `${nextWidth}px`)
     }
     const handleMove = (moveEvent: PointerEvent) => updateWidth(moveEvent.clientX)
     const finish = () => {
@@ -850,7 +904,12 @@ export default function EditorPage() {
       if (resizer.hasPointerCapture(event.pointerId)) resizer.releasePointerCapture(event.pointerId)
       resizeCleanupRef.current = null
       setResizingResourcePane(false)
+      if (latestWidth !== null) {
+        setResourcePaneWidth(latestWidth)
+        try { window.localStorage.setItem('yibanpaiban-editor-resource-width', String(latestWidth)) } catch { /* ignore */ }
+      }
     }
+    resizeCleanupRef.current = finish
     window.addEventListener('pointermove', handleMove)
     window.addEventListener('pointerup', finish)
     window.addEventListener('pointercancel', finish)
@@ -947,7 +1006,11 @@ export default function EditorPage() {
         : [[], null]
       if (!ownsLoad()) return
       setWorkspaceLoadSteps((current) => ({ ...current, resources: 'loading', editor: 'loading' }))
+      savedTitleRef.current = doc.title
       setTitle(doc.title)
+      setLastSavedAt(null)
+      saveConflictActiveRef.current = false
+      setSaveConflictOpen(false)
       setHasSourceFile(doc.has_source_file)
       documentAiEditingRef.current = Boolean(doc.is_ai_editing)
       setDocumentAiEditing(Boolean(doc.is_ai_editing))
@@ -1037,7 +1100,7 @@ export default function EditorPage() {
     if (currentUser?.role !== 'admin' || promptedUnsupportedThinkingModelIdsRef.current.has(fallback.model_id)) return
 
     promptedUnsupportedThinkingModelIdsRef.current.add(fallback.model_id)
-    Modal.confirm({
+    appModal.confirm({
       title: '将模型标记为不支持不思考？',
       content: '该模型已拒绝禁止思考参数。本次页面将不再提供“不思考”；确认后会为所有用户永久关闭该模型的此选项。',
       okText: '永久关闭',
@@ -1073,6 +1136,19 @@ export default function EditorPage() {
     setStreaming(false)
     setStopping(false)
     setSaving(false)
+    setCodeViewMounted(false)
+    codeViewerHtmlRef.current = ''
+    setCenterView('preview')
+    setComplianceLoading(false)
+    setWechatDraftOpen(false)
+    setDocumentShareOpen(false)
+    setSourcePreviewOpen(false)
+    setLayoutImitationOpen(false)
+    setThemeGalleryOpen(false)
+    setComplianceDrawerOpen(false)
+    setVersionDrawerOpen(false)
+    setSaveConflictOpen(false)
+    saveConflictActiveRef.current = false
     setMaterializingTemplateImages(false)
     setLocalizingArticleImages(false)
     setStreamText('')
@@ -1212,11 +1288,25 @@ export default function EditorPage() {
             setDraftHtml(savedHtml)
             invalidateCompliance()
           }
-          setPreviewRevision((value) => value + 1)
+          saveConflictActiveRef.current = false
+          setSaveConflictOpen(false)
+          const nowDate = new Date()
+          setLastSavedAt(`${String(nowDate.getHours()).padStart(2, '0')}:${String(nowDate.getMinutes()).padStart(2, '0')}`)
+          // Only bump previewRevision when server normalization actually changed the HTML
+          // so routine autosaves do not close the SVG picker or disrupt active editing.
+          if (savedHtml !== snapshot) {
+            setPreviewRevision((value) => value + 1)
+          }
           setVersionRefreshToken((value) => value + 1)
           return savedHtml
         } catch (err) {
-          if (ownsDocument()) message.error(err instanceof ApiError ? String(err.detail) : '保存失败')
+          if (ownsDocument()) {
+            message.error(err instanceof ApiError ? String(err.detail) : '保存失败')
+            if (err instanceof ApiError && err.status === 409) {
+              saveConflictActiveRef.current = true
+              setSaveConflictOpen(true)
+            }
+          }
           return null
         } finally {
           if (ownsDocument()) setSaving(false)
@@ -1233,7 +1323,7 @@ export default function EditorPage() {
 
   const scheduleAutoSave = useCallback(() => {
     cancelAutoSave()
-    if (documentEditingLockedRef.current) return
+    if (documentEditingLockedRef.current || saveConflictActiveRef.current) return
     autoSaveTimerRef.current = setTimeout(() => {
       autoSaveTimerRef.current = null
       void persistDraftHtml(false, false)
@@ -1355,9 +1445,44 @@ export default function EditorPage() {
   }, [handleLocalizeArticleImages])
 
   const handleCopyPreviewArticle = useCallback(async () => {
-    const result = await previewFrameRef.current?.copyArticle()
+    let result: 'copied' | 'empty' | 'failed' | undefined
+    if (centerView === 'code') {
+      const rawHtml = draftHtmlRef.current.trim()
+      if (!rawHtml) {
+        result = 'empty'
+      } else {
+        try {
+          const temp = document.createElement('div')
+          temp.innerHTML = rawHtml
+          const plainText = temp.textContent?.trim() ?? ''
+          if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+            await navigator.clipboard.write([
+              new ClipboardItem({
+                'text/html': new Blob([rawHtml], { type: 'text/html' }),
+                'text/plain': new Blob([plainText], { type: 'text/plain' }),
+              }),
+            ])
+            result = 'copied'
+          } else {
+            await navigator.clipboard.writeText(rawHtml)
+            result = 'copied'
+          }
+        } catch {
+          result = 'failed'
+        }
+      }
+    } else {
+      result = await previewFrameRef.current?.copyArticle()
+    }
     if (result === 'copied') {
-      message.success('文章已复制，可直接粘贴到公众号编辑器')
+      const hasExternalImg = /<img\b[^>]*\bsrc=["']https?:\/\//i.test(draftHtmlRef.current)
+      if (compliance && (compliance.isValid === false || compliance.violations.length > 0)) {
+        message.success('文章已复制；提醒：上次合规检测存在违规项，粘贴前建议修复')
+      } else if (hasExternalImg) {
+        message.success('文章已复制；检测到正文含外链图片，如公众号后台裂图可先点击「转存外链图片」')
+      } else {
+        message.success('文章已复制，可直接粘贴到公众号编辑器')
+      }
       return
     }
     if (result === 'empty') {
@@ -1365,19 +1490,41 @@ export default function EditorPage() {
       return
     }
     message.error('复制失败，请检查浏览器剪贴板权限后重试')
-  }, [])
+  }, [centerView, compliance])
+
+  const hasAnyModalOpen = wechatDraftOpen || documentShareOpen || sourcePreviewOpen || layoutImitationOpen || themeGalleryOpen || complianceDrawerOpen || versionDrawerOpen || saveConflictOpen
 
   useEffect(() => {
-    const handleCanvasHistoryShortcut = (event: KeyboardEvent) => {
+    const handleGlobalShortcuts = (event: KeyboardEvent) => {
+      if ((!event.ctrlKey && !event.metaKey) || event.altKey) return
+      const key = event.key.toLowerCase()
+
+      if (key === 's') {
+        event.preventDefault()
+        event.stopPropagation()
+        if (!documentEditingLockedRef.current && !saving) {
+          void handleSaveHtml()
+          if (title.trim() && title.trim() !== savedTitleRef.current.trim()) {
+            void handleSaveTitle()
+          }
+        }
+        return
+      }
+
+      if (key === '\\' && !isCompact) {
+        event.preventDefault()
+        setResourceCollapsed((value) => !value)
+        return
+      }
+
       if (
         centerView !== 'preview'
+        || effectivePreviewMode !== 'edit'
+        || hasAnyModalOpen
         || documentEditingLockedRef.current
         || saving
-        || (!event.ctrlKey && !event.metaKey)
-        || event.altKey
       ) return
 
-      const key = event.key.toLowerCase()
       const direction = key === 'y' || (key === 'z' && event.shiftKey)
         ? 'redo'
         : key === 'z'
@@ -1399,9 +1546,22 @@ export default function EditorPage() {
       event.stopPropagation()
     }
 
-    window.addEventListener('keydown', handleCanvasHistoryShortcut, true)
-    return () => window.removeEventListener('keydown', handleCanvasHistoryShortcut, true)
-  }, [centerView, saving])
+    window.addEventListener('keydown', handleGlobalShortcuts, true)
+    return () => window.removeEventListener('keydown', handleGlobalShortcuts, true)
+  }, [centerView, effectivePreviewMode, hasAnyModalOpen, isCompact, saving, title])
+
+  const hasUnsavedTitle = title.trim() !== savedTitleRef.current.trim()
+  const hasUnsavedChanges = draftHtml !== html || hasUnsavedTitle
+
+  useEffect(() => {
+    if (!hasUnsavedChanges && !saving) return
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload)
+  }, [hasUnsavedChanges, saving])
 
   const applySessionResourceContext = useCallback((updated: ChatSessionItem) => {
     setChatSessions((items) => items.map((item) => item.id === updated.id ? updated : item))
@@ -1498,25 +1658,89 @@ export default function EditorPage() {
   }
 
   const handleOpenDocumentShare = async () => {
+    if (!ownsRenderedDocument() || openingShare) return
+    setOpeningShare(true)
+    try {
+      if (!documentEditingLockedRef.current) {
+        previewFrameRef.current?.flushPendingChange()
+        if (await persistDraftHtml() === null || !ownsRenderedDocument()) return
+      }
+      setMobileActionsDrawerOpen(false)
+      setDocumentShareOpen(true)
+    } finally {
+      setOpeningShare(false)
+    }
+  }
+
+  const handleOpenWeChatDraft = async () => {
     if (!ownsRenderedDocument()) return
     if (!documentEditingLockedRef.current) {
       previewFrameRef.current?.flushPendingChange()
-      if (await persistDraftHtml() === null || !ownsRenderedDocument()) return
+      if (draftHtmlRef.current !== htmlRef.current) {
+        const saved = await persistDraftHtml()
+        if (saved === null || !ownsRenderedDocument()) return
+      }
     }
     setMobileActionsDrawerOpen(false)
-    setDocumentShareOpen(true)
+    setWechatDraftOpen(true)
   }
 
   const handleSaveTitle = async () => {
     if (!docId || !ownsRenderedDocument() || documentEditingLockedRef.current) return
+    const trimmed = title.trim()
+    if (!trimmed) {
+      setTitle(savedTitleRef.current || '未命名推文')
+      message.warning('文档标题不能为空')
+      return
+    }
+    if (trimmed === savedTitleRef.current.trim()) return
     try {
-      await documentsApi.update(docId, { title })
+      await documentsApi.update(docId, { title: trimmed })
       if (!ownsRenderedDocument()) return
+      savedTitleRef.current = trimmed
+      setTitle(trimmed)
       setVersionRefreshToken((value) => value + 1)
     } catch (err) {
       if (!ownsRenderedDocument()) return
       message.error(err instanceof ApiError ? String(err.detail) : '标题保存失败')
     }
+  }
+
+  const handleLeaveWorkbench = () => {
+    if (!hasUnsavedChanges || documentEditingLockedRef.current) {
+      navigate('/workbench')
+      return
+    }
+    appModal.confirm({
+      title: '当前文章有未保存的修改',
+      content: '是否先保存后再返回推文工作台？',
+      okText: '保存并返回',
+      cancelText: '放弃修改并离开',
+      onOk: async () => {
+        previewFrameRef.current?.flushPendingChange()
+        if (hasUnsavedTitle) await handleSaveTitle()
+        const saved = await persistDraftHtml()
+        if (saved !== null) navigate('/workbench')
+      },
+      onCancel: () => {
+        navigate('/workbench')
+      },
+    })
+  }
+
+  const handleReloadDocumentSafe = () => {
+    if (!hasUnsavedChanges || documentEditingLockedRef.current) {
+      void loadDocument()
+      return
+    }
+    appModal.confirm({
+      title: '重新同步云端版本？',
+      content: '本地存在尚未保存的修改，重新同步将会丢弃这些本地草稿。',
+      okText: '放弃本地并同步',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: () => void loadDocument(),
+    })
   }
 
   const addChatImages = useCallback(async (
@@ -3049,7 +3273,7 @@ export default function EditorPage() {
   const selectChatSession = async (sessionId: number) => {
     if (!docId || streaming || chatStartInProgressRef.current || pendingUserQuestion || sessionId === activeChatSessionId) return
     try {
-      if (activeChatSessionId && (contextDraft.trim() || chatTexts.items.length)) {
+      if (activeChatSessionId && (contextDraft.trim() || chatTexts.items.length || composerTemplates.length)) {
         const current = readChatComposerDraft(docId, activeChatSessionId)
         writeChatComposerDraft(docId, activeChatSessionId, {
           message: contextDraft,
@@ -3103,6 +3327,17 @@ export default function EditorPage() {
     if (creatingChatSessionRef.current) return
     creatingChatSessionRef.current = true
     try {
+      if (activeChatSessionId && (contextDraft.trim() || chatTexts.items.length || composerTemplates.length)) {
+        const current = readChatComposerDraft(docId, activeChatSessionId)
+        writeChatComposerDraft(docId, activeChatSessionId, {
+          message: contextDraft,
+          textAttachments: chatTexts.items.filter(item => item.status !== 'uploading' && item.status !== 'error'),
+          templateRefs: composerTemplates.map(({ id, name }) => ({ id, name })),
+          reaskFromMessageId: pendingReaskMessageId,
+          phase: current?.phase === 'retry' ? 'retry' : 'editing',
+          ...(current?.phase === 'retry' && current.clientRequestId ? { clientRequestId: current.clientRequestId } : {}),
+        })
+      }
       const session = await chatApi.createSession(docId)
       if (attachedEditorDocumentRef.current !== docId || chatStartInProgressRef.current || chatRunConnectionRef.current) return
       setChatSessions((items) => {
@@ -3479,7 +3714,7 @@ export default function EditorPage() {
       models={models}
       disabled={documentEditingLocked || saving || materializingTemplateImages || localizingArticleImages}
       attachmentDisabled={templateAttachmentsUpdating || !activeChatSession || activeChatSession.is_archived || stopping || chatSubmitting || Boolean(pendingUserQuestion)}
-      canInsertAtCaret={centerView === 'preview' && previewMode === 'edit' && hasPreviewCaret}
+      canInsertAtCaret={centerView === 'preview' && effectivePreviewMode === 'edit' && hasPreviewCaret}
       attachedTemplateIds={attachedTemplates.map((item) => item.id)}
       themeContext={activeChatSession?.theme_context ?? null}
       onPrepend={(template) => handleInsertTemplateAtBoundary(template, 'prepend')}
@@ -3580,10 +3815,11 @@ export default function EditorPage() {
   const complianceButtonStatus = getComplianceButtonStatus(compliance, complianceLoading)
   const complianceButtonLabel = getComplianceButtonLabel(complianceButtonStatus, compliance)
   const selectCenterView = (nextView: CenterView) => {
-    // Keep CodeMirror alive after its first use so switching back does not
-    // recreate the language state and reparse the whole document.
+    if (nextView === 'code') {
+      previewFrameRef.current?.flushPendingChange()
+      setCodeViewMounted(true)
+    }
     codeViewerHtmlRef.current = draftHtmlRef.current
-    if (nextView === 'code') setCodeViewMounted(true)
     setCenterView(nextView)
     setMobileWorkspace(nextView)
   }
@@ -3595,26 +3831,53 @@ export default function EditorPage() {
     selectCenterView(workspace)
   }
   const changePreviewDarkMode = (enabled: boolean) => {
-    setPreviewDarkMode(enabled)
-    if (enabled) setPreviewMode('browse')
+    if (enabled) {
+      previousPreviewModeBeforeDarkRef.current = previewMode
+      setPreviewDarkMode(true)
+      setPreviewMode('browse')
+    } else {
+      setPreviewDarkMode(false)
+      setPreviewMode(previousPreviewModeBeforeDarkRef.current)
+    }
   }
 
   return (
     <div className="editor-workbench">
       <div className="editor-toolbar">
         <div className="editor-toolbar-title">
-          <Button aria-label="返回工作台" icon={<ArrowLeftOutlined />} onClick={() => navigate('/workbench')}>
+          <Button aria-label="返回工作台" icon={<ArrowLeftOutlined />} onClick={handleLeaveWorkbench}>
             <span className="editor-toolbar-back-label">返回</span>
           </Button>
           <Input
-            className="editor-toolbar-title-input"
+            className="editor-toolbar-title-input editor-title-input"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            onBlur={handleSaveTitle}
+            onBlur={() => void handleSaveTitle()}
+            onPressEnter={(e) => {
+              if (e.nativeEvent.isComposing) return
+              e.currentTarget.blur()
+            }}
             disabled={documentEditingLocked}
-            style={{ width: 280 }}
             placeholder="文档标题"
           />
+          {!isCompact && (
+            <span
+              className={`editor-save-indicator${saveConflictOpen ? ' is-error' : hasUnsavedChanges ? ' is-unsaved' : ''}`}
+              title={saveConflictOpen ? '存在版本冲突，点击处理' : hasUnsavedChanges ? '存在未保存修改，按 Ctrl/Cmd+S 立即保存' : lastSavedAt ? `上次保存 ${lastSavedAt}` : '内容已同步'}
+              onClick={saveConflictOpen ? () => setSaveConflictOpen(true) : undefined}
+            >
+              <i className="editor-save-indicator-dot" aria-hidden="true" />
+              {saving
+                ? '保存中…'
+                : saveConflictOpen
+                  ? '保存冲突'
+                  : hasUnsavedChanges
+                    ? '未保存'
+                    : lastSavedAt
+                      ? `已保存 ${lastSavedAt}`
+                      : '已同步'}
+            </span>
+          )}
           {isCompact && (
             <Tooltip title="更多文章操作">
               <Button
@@ -3686,118 +3949,47 @@ export default function EditorPage() {
                 <Button aria-label="直接编辑" icon={<EditOutlined />} disabled />
               </Tooltip>
             )}
-            {centerView === 'preview' && effectivePreviewMode === 'edit' && (
-              <>
-                <Tooltip title="撤销（Ctrl+Z）">
-                  <Button
-                    aria-label="撤销"
-                    icon={<UndoOutlined />}
-                    disabled={documentEditingLocked || saving || !editHistoryState.canUndo}
-                    onClick={() => previewFrameRef.current?.undo()}
-                  />
-                </Tooltip>
-                <Tooltip title="恢复（Ctrl+Y）">
-                  <Button
-                    aria-label="恢复"
-                    icon={<RedoOutlined />}
-                    disabled={documentEditingLocked || saving || !editHistoryState.canRedo}
-                    onClick={() => previewFrameRef.current?.redo()}
-                  />
-                </Tooltip>
-              </>
-            )}
             {centerView === 'preview' && (
-              <>
-                <Popover
-                  title="预览显示"
-                  trigger="click"
-                  content={(
-                    <div className="preview-brightness-control">
-                      <div className="preview-dark-mode-control">
-                        <span><MoonOutlined /> 微信 Dark Mode</span>
-                        <Switch aria-label="微信 Dark Mode" checked={previewDarkMode} onChange={changePreviewDarkMode} />
-                      </div>
-                      <Slider
-                        aria-label="预览亮度"
-                        min={40}
-                        max={140}
-                        value={previewBrightness}
-                        tooltip={{ formatter: (value) => `${value ?? 100}%` }}
-                        onChange={setPreviewBrightness}
-                      />
-                      <Tooltip title="恢复默认亮度">
-                        <Button
-                          aria-label="恢复默认亮度"
-                          type="text"
-                          size="small"
-                          icon={<ReloadOutlined />}
-                          disabled={previewBrightness === 100}
-                          onClick={() => setPreviewBrightness(100)}
-                        />
-                      </Tooltip>
+              <Popover
+                title="预览显示"
+                trigger="click"
+                content={(
+                  <div className="preview-brightness-control">
+                    <div className="preview-dark-mode-control">
+                      <span><MoonOutlined /> 微信 Dark Mode</span>
+                      <Switch aria-label="微信 Dark Mode" checked={previewDarkMode} onChange={changePreviewDarkMode} />
                     </div>
-                  )}
-                >
-                  <Tooltip title="调节预览亮度和显示模式">
-                    <Button
-                      aria-label="调节预览亮度"
-                      icon={<BulbOutlined />}
-                      type={previewBrightness === 100 && !previewDarkMode ? 'default' : 'primary'}
+                    <Slider
+                      aria-label="预览亮度"
+                      min={40}
+                      max={140}
+                      value={previewBrightness}
+                      tooltip={{ formatter: (value) => `${value ?? 100}%` }}
+                      onChange={setPreviewBrightness}
                     />
-                  </Tooltip>
-                </Popover>
-                <Tooltip title="复制当前预览为可粘贴的富文本文章">
-                  <Button
-                    aria-label="复制文章"
-                    icon={<CopyOutlined />}
-                    disabled={!draftHtml.trim()}
-                    onClick={() => { void handleCopyPreviewArticle() }}
-                  >
-                    复制文章
-                  </Button>
-                </Tooltip>
-              </>
-            )}
-            <Tooltip title={resourceCollapsed ? '展开资源库' : '收起资源库'}>
-              <Button
-                icon={<AppstoreOutlined />}
-                aria-label="资源库"
-                type={!resourceCollapsed ? 'primary' : 'default'}
-                disabled={saving}
-                onClick={() => setResourceCollapsed((value) => !value)}
+                    <Tooltip title="恢复默认亮度">
+                      <Button
+                        aria-label="恢复默认亮度"
+                        type="text"
+                        size="small"
+                        icon={<ReloadOutlined />}
+                        disabled={previewBrightness === 100}
+                        onClick={() => setPreviewBrightness(100)}
+                      />
+                    </Tooltip>
+                  </div>
+                )}
               >
-                资源库
-              </Button>
-            </Tooltip>
-            <Tooltip title="批量转存当前文章的外链图片">
-              <span>
-                <Popconfirm
-                  title="转存当前文章中的外链图片？"
-                  description="任一图片转存失败时，文章将保持原样。"
-                  okText="开始转存"
-                  cancelText="取消"
-                  onConfirm={() => handleLocalizeArticleImages()}
-                >
+                <Tooltip title="调节预览亮度和深色模式">
                   <Button
-                    aria-label="批量转存当前文章的外链图片"
-                    icon={<CloudDownloadOutlined />}
-                    disabled={documentEditingLocked || saving || materializingTemplateImages || localizingArticleImages}
-                    loading={localizingArticleImages}
+                    aria-label="调节预览亮度"
+                    icon={<BulbOutlined />}
+                    type={previewBrightness === 100 && !previewDarkMode ? 'default' : 'primary'}
                   />
-                </Popconfirm>
-              </span>
-            </Tooltip>
-            {(currentUser?.role === 'admin' || wechatAccounts.length > 0) && (
-              <Tooltip title={wechatAccounts.length ? '推送至公众号草稿箱' : '请先在后台配置并启用公众号账号'}>
-                <Button
-                  aria-label="推送至公众号草稿箱"
-                  icon={<SendOutlined />}
-                  disabled={documentEditingLocked || saving || wechatAccounts.length === 0}
-                  onClick={() => setWechatDraftOpen(true)}
-                />
-              </Tooltip>
+                </Tooltip>
+              </Popover>
             )}
-            <Tooltip title="保存预览或源码中的手动修改">
+            <Tooltip title="保存手动修改（Ctrl/Cmd + S）">
               <Button
                 aria-label="保存手动修改"
                 icon={<SaveOutlined />}
@@ -3815,35 +4007,97 @@ export default function EditorPage() {
                 onClick={() => setComplianceDrawerOpen(true)}
               />
             </Tooltip>
-            <Tooltip title="版本历史">
+            <Tooltip title="复制文章为可粘贴的公众号富文本">
               <Button
-                aria-label="打开版本历史"
-                icon={<HistoryOutlined />}
-                type={versionDrawerOpen ? 'primary' : 'default'}
-                onClick={() => setVersionDrawerOpen(true)}
-              />
+                aria-label="复制文章"
+                icon={<CopyOutlined />}
+                disabled={!draftHtml.trim()}
+                onClick={() => { void handleCopyPreviewArticle() }}
+              >
+                复制
+              </Button>
             </Tooltip>
+            {(currentUser?.role === 'admin' || wechatAccounts.length > 0) && (
+              <Tooltip title={wechatAccounts.length ? '推送至公众号草稿箱（未保存修改将自动先保存）' : '请先在后台配置并启用公众号账号'}>
+                <Button
+                  aria-label="推送至公众号草稿箱"
+                  type="primary"
+                  icon={<SendOutlined />}
+                  disabled={documentEditingLocked || saving || wechatAccounts.length === 0}
+                  onClick={() => void handleOpenWeChatDraft()}
+                >
+                  推送
+                </Button>
+              </Tooltip>
+            )}
             <Tooltip title="分享只读预览">
               <Button
                 aria-label="分享只读预览"
                 icon={<LinkOutlined />}
-                loading={saving}
+                loading={openingShare}
                 disabled={localizingArticleImages}
                 onClick={() => void handleOpenDocumentShare()}
               />
             </Tooltip>
-            {hasSourceFile && (
-              <Tooltip title="原文校审">
-                <Button
-                  aria-label="打开原文校审"
-                  icon={<FileSearchOutlined />}
-                  onClick={() => setSourcePreviewOpen(true)}
-                />
+            <Tooltip title={resourceCollapsed ? '展开资源库（Ctrl/Cmd + \\）' : '收起资源库（Ctrl/Cmd + \\）'}>
+              <Button
+                icon={<AppstoreOutlined />}
+                aria-label="资源库"
+                type={!resourceCollapsed ? 'primary' : 'default'}
+                disabled={saving}
+                onClick={() => setResourceCollapsed((value) => !value)}
+              >
+                资源库
+              </Button>
+            </Tooltip>
+            <Dropdown
+              trigger={['click']}
+              menu={{
+                items: [
+                  ...(centerView === 'preview' && effectivePreviewMode === 'edit' ? [
+                    { key: 'undo', label: '撤销编辑（Ctrl+Z）', icon: <UndoOutlined />, disabled: documentEditingLocked || saving || !editHistoryState.canUndo },
+                    { key: 'redo', label: '重做编辑（Ctrl+Y）', icon: <RedoOutlined />, disabled: documentEditingLocked || saving || !editHistoryState.canRedo },
+                    { type: 'divider' as const },
+                  ] : []),
+                  { key: 'versions', label: '版本历史与对比', icon: <HistoryOutlined /> },
+                  ...(hasSourceFile ? [{ key: 'source', label: '原文校审对照', icon: <FileSearchOutlined /> }] : []),
+                  {
+                    key: 'localize-images',
+                    label: localizingArticleImages ? '正在转存外链图片…' : '批量转存外链图片',
+                    icon: <CloudDownloadOutlined />,
+                    disabled: documentEditingLocked || saving || materializingTemplateImages || localizingArticleImages,
+                  },
+                  {
+                    key: 'toggle-chat',
+                    label: chatCollapsed ? '展开左侧对话栏' : '收起左侧对话栏',
+                    icon: chatCollapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />,
+                  },
+                  { type: 'divider' as const },
+                  { key: 'reload', label: '重新同步云端版本', icon: <ReloadOutlined />, disabled: ownRunActive || saving },
+                ],
+                onClick: ({ key }) => {
+                  if (key === 'undo') previewFrameRef.current?.undo()
+                  else if (key === 'redo') previewFrameRef.current?.redo()
+                  else if (key === 'versions') setVersionDrawerOpen(true)
+                  else if (key === 'source') setSourcePreviewOpen(true)
+                  else if (key === 'toggle-chat') setChatCollapsed((v) => !v)
+                  else if (key === 'reload') handleReloadDocumentSafe()
+                  else if (key === 'localize-images') {
+                    appModal.confirm({
+                      title: '转存当前文章中的外链图片？',
+                      content: '任一图片转存失败时，文章将保持原样。',
+                      okText: '开始转存',
+                      cancelText: '取消',
+                      onOk: () => handleLocalizeArticleImages(),
+                    })
+                  }
+                },
+              }}
+            >
+              <Tooltip title="更多工具（版本历史、转存外链、原文校审、折叠对话栏）">
+                <Button aria-label="更多操作" icon={<MoreOutlined />} />
               </Tooltip>
-            )}
-            <Button icon={<ReloadOutlined />} disabled={ownRunActive || saving} onClick={loadDocument}>
-              刷新
-            </Button>
+            </Dropdown>
           </Space>
         )}
       </div>
@@ -3853,7 +4107,7 @@ export default function EditorPage() {
           type="info"
           banner
           showIcon
-          message="其他协作者正在使用 AI 编辑此推文，当前显示最新未完成中间稿，完成后将自动同步并解锁。"
+          title="其他协作者正在使用 AI 编辑此推文，当前显示最新未完成中间稿，完成后将自动同步并解锁。"
           action={
             <Button size="small" type="link" disabled={saving} onClick={() => void loadDocument()}>
               刷新中间稿
@@ -3867,6 +4121,20 @@ export default function EditorPage() {
         className={`editor-columns${resizingChatPane || resizingResourcePane ? ' is-resizing' : ''}${!isCompact && !resourceCollapsed ? ' has-resource' : ''} mobile-workspace-${mobileWorkspace}`}
         style={columnsStyle}
       >
+        {!isCompact && chatCollapsed ? (
+          <div className="editor-chat-collapsed-rail">
+            <Tooltip title="展开排版助手对话栏" placement="right">
+              <Button
+                type="text"
+                size="small"
+                aria-label="展开排版助手对话栏"
+                icon={<MenuUnfoldOutlined />}
+                onClick={() => setChatCollapsed(false)}
+              />
+            </Tooltip>
+            <span className="editor-chat-collapsed-label">排版助手</span>
+          </div>
+        ) : (
         <div className="editor-col editor-col-chat">
           <ChatPanel
             models={models}
@@ -3911,7 +4179,31 @@ export default function EditorPage() {
             hasOlderMessages={hasOlderMessages}
             olderMessagesLoading={olderMessagesLoading}
             onLoadOlderMessages={loadOlderMessages}
-            queuedMessages={queuedChatRequests.map(({ id, content, images, texts }) => ({ id, content, images, texts }))}
+            queuedMessages={queuedChatRequests
+              .filter((item) => item.sessionId === activeChatSessionId)
+              .map(({ id, content, images, texts }) => ({ id, content, images, texts }))}
+            onClearQueuedMessages={() => {
+              setQueuedChatRequests((items) => items.filter((item) => item.sessionId !== activeChatSessionId))
+              setChatQueuePaused(false)
+            }}
+            queuePausedReason={chatQueuePaused ? '上一轮未完成，队列已暂停' : null}
+            pendingReaskMessage={(() => {
+              if (!pendingReaskMessageId) return null
+              const idx = messages.findIndex((item) => item.id === pendingReaskMessageId)
+              if (idx < 0) return { id: pendingReaskMessageId, content: contextDraft || '历史指令', affectedCount: 0 }
+              return {
+                id: pendingReaskMessageId,
+                content: messages[idx].content,
+                affectedCount: Math.max(0, messages.length - idx - 1),
+              }
+            })()}
+            onCancelReask={() => {
+              setPendingReaskMessageId(null)
+              setContextDraft('')
+              setSelectedElements([])
+              setReaskConflict(null)
+              if (docId && activeChatSessionId) clearChatComposerDraft(docId, activeChatSessionId)
+            }}
             queuePaused={chatQueuePaused}
             streaming={streaming}
             stopping={stopping}
@@ -4029,19 +4321,31 @@ export default function EditorPage() {
             onClearThemeContext={clearSessionThemeContext}
           />
         </div>
-        <div
-          className="editor-col-resizer"
-          role="separator"
-          aria-label="调整对话栏宽度"
-          aria-orientation="vertical"
-          onPointerDown={handleChatPaneResizeStart}
-        />
+        )}
+        {(!chatCollapsed || isCompact) && (
+          <div
+            className="editor-col-resizer"
+            role="separator"
+            aria-label="调整对话栏宽度（双击恢复默认）"
+            aria-orientation="vertical"
+            title="拖动调整宽度，双击恢复默认"
+            onPointerDown={handleChatPaneResizeStart}
+            onDoubleClick={() => {
+              setChatPaneWidth(null)
+              columnsRef.current?.style.removeProperty('--chat-pane-width')
+              try { window.localStorage.removeItem('yibanpaiban-editor-chat-width') } catch { /* ignore */ }
+            }}
+          />
+        )}
 
         <div className="editor-col editor-col-center">
           <div className={`editor-center-panel${centerView === 'preview' ? '' : ' is-hidden'}`}>
             <PreviewFrame
+              key={docId}
               ref={previewFrameRef}
               html={draftHtml}
+              onClearSelection={() => setSelectedElements([])}
+              onSaveShortcut={() => { void handleSaveHtml() }}
               revision={previewRevision}
               active={centerView === 'preview'}
               mode={effectivePreviewMode}
@@ -4088,7 +4392,15 @@ export default function EditorPage() {
           <div className={`editor-center-panel${centerView === 'code' ? '' : ' is-hidden'}`}>
             {codeViewMounted && (
               <Suspense fallback={<div className="editor-panel-loading" aria-busy="true" />}>
-                <CodeViewer html={centerView === 'code' ? draftHtml : codeViewerHtmlRef.current} onChange={handleHtmlChange} onSave={handleSaveHtml} saving={saving || localizingArticleImages} disabled={documentEditingLocked || localizingArticleImages} />
+                <CodeViewer
+                  key={docId}
+                  html={centerView === 'code' ? draftHtml : codeViewerHtmlRef.current}
+                  hasUnsavedChanges={draftHtml !== html}
+                  onChange={handleHtmlChange}
+                  onSave={handleSaveHtml}
+                  saving={saving || localizingArticleImages}
+                  disabled={documentEditingLocked || localizingArticleImages}
+                />
               </Suspense>
             )}
           </div>
@@ -4099,9 +4411,15 @@ export default function EditorPage() {
             <div
               className="editor-col-resizer editor-resource-resizer"
               role="separator"
-              aria-label="调整资源库宽度"
+              aria-label="调整资源库宽度（双击恢复默认）"
               aria-orientation="vertical"
+              title="拖动调整宽度，双击恢复默认"
               onPointerDown={handleResourcePaneResizeStart}
+              onDoubleClick={() => {
+                setResourcePaneWidth(null)
+                columnsRef.current?.style.removeProperty('--resource-pane-width')
+                try { window.localStorage.removeItem('yibanpaiban-editor-resource-width') } catch { /* ignore */ }
+              }}
             />
             <div className="editor-col editor-col-resource">
               {resourceLibrary}
@@ -4260,10 +4578,7 @@ export default function EditorPage() {
               <Button
                 icon={<SendOutlined />}
                 disabled={documentEditingLocked || saving || wechatAccounts.length === 0}
-                onClick={() => {
-                  setMobileActionsDrawerOpen(false)
-                  setWechatDraftOpen(true)
-                }}
+                onClick={() => void handleOpenWeChatDraft()}
               >
                 推送至公众号草稿箱
               </Button>
@@ -4274,14 +4589,22 @@ export default function EditorPage() {
       <Drawer
         title="合规检测"
         placement="right"
-        size={isCompact ? '100vw' : 360}
+        size={isCompact ? '100vw' : 460}
         open={complianceDrawerOpen}
         onClose={() => setComplianceDrawerOpen(false)}
       >
         <CompliancePanel
           report={compliance}
           loading={complianceLoading}
+          checkDisabled={documentEditingLocked || localizingArticleImages}
           onCheck={() => void handleManualComplianceCheck()}
+          onFixWithAi={(prompt) => {
+            setContextDraft(prompt)
+            setComplianceDrawerOpen(false)
+            if (isCompact) setMobileWorkspace('chat')
+            else setChatCollapsed(false)
+            message.info('已将合规修复要求填入对话栏，确认后直接发送即可')
+          }}
         />
       </Drawer>
       <VersionHistoryDrawer
@@ -4362,9 +4685,55 @@ export default function EditorPage() {
       )}
       {sourcePreviewOpen && (
         <Suspense fallback={null}>
-          <SourceDocumentModal documentId={docId} currentHtml={draftHtml} open onClose={() => setSourcePreviewOpen(false)} />
+          <SourceDocumentModal
+            documentId={docId}
+            currentHtml={draftHtml}
+            hasUnsavedChanges={draftHtml !== html}
+            open
+            onClose={() => setSourcePreviewOpen(false)}
+          />
         </Suspense>
       )}
+      <Modal
+        title="文档存在版本冲突"
+        open={saveConflictOpen}
+        onCancel={() => setSaveConflictOpen(false)}
+        footer={(
+          <Space wrap>
+            <Button onClick={() => setSaveConflictOpen(false)}>留在当前页</Button>
+            <Button
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(draftHtmlRef.current)
+                  message.success('本地草稿 HTML 已复制到剪贴板')
+                } catch {
+                  message.error('复制失败，请切换到源码页手动备份')
+                }
+              }}
+            >
+              复制本地源码备份
+            </Button>
+            <Button
+              type="primary"
+              danger
+              onClick={() => {
+                saveConflictActiveRef.current = false
+                setSaveConflictOpen(false)
+                void loadDocument()
+              }}
+            >
+              加载云端最新版本
+            </Button>
+          </Space>
+        )}
+      >
+        <Alert
+          type="warning"
+          showIcon
+          title="文章已被其他窗口或协作者更新，自动保存已暂停以保护您的本地修改。"
+          description="建议先复制本地源码备份，再加载云端最新版本核对合并。"
+        />
+      </Modal>
     </div>
   )
 }

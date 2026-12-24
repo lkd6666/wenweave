@@ -3,6 +3,7 @@ import { ARTICLE_RENDER_CSS, ARTICLE_RENDER_ROOT_CLASS, ARTICLE_RENDER_VIEWPORT 
 import { articleHtmlWithNewWindowLinks } from './frameLinks'
 
 export const DARK_MODE_PREVIEW_HEIGHT_MESSAGE = 'yiban-preview-dark-mode-height'
+export const DARK_MODE_PREVIEW_UPDATE_MESSAGE = 'yiban-preview-dark-mode-update'
 /**
  * This frame must retain its opaque sandboxed origin. In particular, do not
  * add `allow-same-origin`: article markup is intentionally untrusted even
@@ -54,22 +55,28 @@ export function buildDarkModePreviewDocument({ html, token }: DarkModePreviewDoc
 (() => {
   const token = ${JSON.stringify(token)};
   const messageType = ${JSON.stringify(DARK_MODE_PREVIEW_HEIGHT_MESSAGE)};
+  const updateType = ${JSON.stringify(DARK_MODE_PREVIEW_UPDATE_MESSAGE)};
   const reportHeight = () => {
     const body = document.body;
     const root = document.documentElement;
     if (!body || !root) return;
-    const height = Math.ceil(Math.max(
-      160,
-      body.scrollHeight,
-      root.scrollHeight,
-      body.getBoundingClientRect().height,
-    ));
+    let contentBottom = 0;
+    const children = body.children;
+    for (let i = 0; i < children.length; i += 1) {
+      const rect = children[i].getBoundingClientRect();
+      if (rect.bottom > contentBottom) contentBottom = rect.bottom;
+    }
+    const measured = contentBottom > 0 ? contentBottom + 32 : body.scrollHeight;
+    const height = Math.ceil(Math.max(160, measured));
     parent.postMessage({ type: messageType, token, height }, '*');
   };
   const applyDarkMode = () => {
     try {
       const nodes = Array.from(document.body.querySelectorAll('*'));
       if (window.Darkmode && typeof window.Darkmode.run === 'function') {
+        if (typeof window.Darkmode.reset === 'function') {
+          try { window.Darkmode.reset(); } catch (e) {}
+        }
         window.Darkmode.run(nodes, {
           mode: 'dark',
           defaultDarkTextColor: '#989898',
@@ -83,6 +90,13 @@ export function buildDarkModePreviewDocument({ html, token }: DarkModePreviewDoc
       window.setTimeout(reportHeight, 0);
     }
   };
+  window.addEventListener('message', (event) => {
+    const data = event.data;
+    if (!data || typeof data !== 'object' || data.type !== updateType || data.token !== token) return;
+    if (typeof data.html !== 'string') return;
+    document.body.innerHTML = data.html;
+    applyDarkMode();
+  });
   document.addEventListener('DOMContentLoaded', () => {
     applyDarkMode();
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(reportHeight);

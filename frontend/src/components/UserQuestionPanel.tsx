@@ -48,6 +48,7 @@ export default function UserQuestionPanel({
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [customMode, setCustomMode] = useState(question.options.length === 0)
   const [customRequirement, setCustomRequirement] = useState('')
+  const [supplementNote, setSupplementNote] = useState('')
   const [previewOption, setPreviewOption] = useState<ChatUserQuestionOption | null>(null)
   const inactivitySeconds = Math.max(1, question.inactivity_seconds ?? 120)
   const [displayTimeoutAt, setDisplayTimeoutAt] = useState<string | null>(question.timeout_at ?? null)
@@ -59,9 +60,6 @@ export default function UserQuestionPanel({
     ? Math.max(0, Math.ceil((deadlineMs - now) / 1000))
     : inactivitySeconds
   const timedOut = remainingSeconds <= 0
-  // The server owns the deadline. Keep the form usable while the browser
-  // verifies a locally elapsed timer so a last-moment interaction can still
-  // refresh the durable deadline instead of being discarded client-side.
   const interactionsDisabled = submitting
 
   useEffect(() => {
@@ -69,9 +67,6 @@ export default function UserQuestionPanel({
   }, [onTimeoutElapsed])
 
   useEffect(() => {
-    // This is deliberately separate from form state. Activity responses carry
-    // a newer timeout_at for the same question; resetting the form here used
-    // to clear a choice or typed requirement immediately after the user made it.
     setDisplayTimeoutAt(question.timeout_at ?? new Date(Date.now() + inactivitySeconds * 1000).toISOString())
     setNow(Date.now())
   }, [inactivitySeconds, question.timeout_at])
@@ -134,7 +129,6 @@ export default function UserQuestionPanel({
     if (interactionsDisabled) return
     markActivity()
     setCustomMode(false)
-    setCustomRequirement('')
     if (!question.allow_multiple) {
       setSelectedIds([optionId])
       return
@@ -144,6 +138,18 @@ export default function UserQuestionPanel({
 
   const submitSelection = () => {
     if (!selectedIds.length || interactionsDisabled) return
+    const extra = supplementNote.trim()
+    if (extra) {
+      const selectedLabels = question.options
+        .filter((opt) => selectedSet.has(opt.id))
+        .map((opt) => opt.label)
+        .join('、')
+      onAnswer({
+        action: 'custom',
+        customRequirement: `采用方案「${selectedLabels}」，同时补充要求：${extra}`,
+      })
+      return
+    }
     onAnswer({ action: 'select', optionIds: selectedIds })
   }
 
@@ -164,7 +170,7 @@ export default function UserQuestionPanel({
         </div>
         <div className="user-question-panel-status">
           <Text className={timedOut ? 'is-expired' : ''} type="secondary" role="status" aria-live="polite">
-            {timedOut ? '正在确认是否超时' : `${countdownLabel(remainingSeconds)} 后自动跳过`}
+            {timedOut ? '正在确认是否超时（超时后将由助手默认决定）' : `${countdownLabel(remainingSeconds)} 后自动跳过（由助手默认决定）`}
           </Text>
           <Tooltip title="停止本轮排版">
             <Button aria-label="停止本轮排版" type="text" danger icon={<StopOutlined />} onClick={onStop} disabled={submitting} />
@@ -188,9 +194,16 @@ export default function UserQuestionPanel({
             value={customRequirement}
             maxLength={1200}
             autoSize={{ minRows: 3, maxRows: 7 }}
-            placeholder="输入你的新要求"
+            placeholder="输入你的新要求（Ctrl/Cmd + Enter 快捷提交）"
             disabled={interactionsDisabled}
             onFocus={markActivity}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return
+              if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+                event.preventDefault()
+                submitCustom()
+              }
+            }}
             onChange={(event) => {
               markActivity()
               setCustomRequirement(event.target.value)
@@ -208,28 +221,19 @@ export default function UserQuestionPanel({
               const selected = selectedSet.has(option.id)
               return (
                 <div className={`user-question-option${selected ? ' is-selected' : ''}`} key={option.id}>
-                  <Tooltip
-                    placement="topLeft"
-                    title={(
-                      <div className="user-question-option-tooltip">
-                        <strong>{option.label}</strong>
-                        {option.description && <span>{option.description}</span>}
-                      </div>
-                    )}
+                  <button
+                    type="button"
+                    className="user-question-option-main"
+                    disabled={interactionsDisabled}
+                    title={option.description ? `${option.label}：${option.description}` : option.label}
+                    onClick={() => toggleOption(option.id)}
                   >
-                    <button
-                      type="button"
-                      className="user-question-option-main"
-                      disabled={interactionsDisabled}
-                      onClick={() => toggleOption(option.id)}
-                    >
-                      {question.allow_multiple ? <Checkbox checked={selected} /> : <Radio checked={selected} />}
-                      <span>
-                        <b>{option.label}</b>
-                        {option.description && <small>{option.description}</small>}
-                      </span>
-                    </button>
-                  </Tooltip>
+                    {question.allow_multiple ? <Checkbox checked={selected} /> : <Radio checked={selected} />}
+                    <span>
+                      <b>{option.label}</b>
+                      {option.description && <small>{option.description}</small>}
+                    </span>
+                  </button>
                   {option.style_html && (
                     <Tooltip title="查看样式">
                       <Button
@@ -250,11 +254,33 @@ export default function UserQuestionPanel({
               )
             })}
           </div>
+          {selectedIds.length > 0 && (
+            <div style={{ marginTop: 8 }}>
+              <Input
+                size="small"
+                maxLength={400}
+                value={supplementNote}
+                disabled={interactionsDisabled}
+                placeholder="可选：基于所选方案附带微调说明（如“标题换深绿色”）"
+                onFocus={markActivity}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+                    event.preventDefault()
+                    submitSelection()
+                  }
+                }}
+                onChange={(event) => {
+                  markActivity()
+                  setSupplementNote(event.target.value)
+                }}
+              />
+            </div>
+          )}
           <div className="user-question-actions">
             <span>
               <Button icon={<MessageOutlined />} type="text" disabled={interactionsDisabled} onClick={() => {
                 markActivity()
-                setSelectedIds([])
                 setCustomMode(true)
               }}>
                 提出新要求

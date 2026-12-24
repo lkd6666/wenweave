@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import { formatBeijingTime } from '../../utils/beijingTime'
-import { Button, Card, Form, Grid, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography, message } from 'antd'
+import { Button, Card, Empty, Form, Grid, Input, Modal, Popconfirm, Select, Space, Spin, Table, Tag, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { PlusOutlined } from '@ant-design/icons'
 import { ApiError } from '../../api/client'
 import { userGroupsApi } from '../../api/userGroups'
 import { usersApi } from '../../api/users'
+import { appMessage } from '../../theme/appFeedback'
 import type { User, UserGroup } from '../../types'
 
 const { Title, Text } = Typography
@@ -28,7 +29,7 @@ export default function AdminUserGroupsPage() {
       setGroups(groupData)
       setUsers(userData)
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '加载用户组失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载用户组失败')
     } finally {
       setLoading(false)
     }
@@ -57,15 +58,15 @@ export default function AdminUserGroupsPage() {
       setSaving(true)
       if (editingGroup) {
         await userGroupsApi.update(editingGroup.id, values)
-        message.success('用户组已更新')
+        appMessage.success('用户组已更新')
       } else {
         await userGroupsApi.create(values)
-        message.success('用户组已创建')
+        appMessage.success('用户组已创建')
       }
       setModalOpen(false)
       void loadData()
     } catch (err) {
-      if (err instanceof ApiError) message.error(String(err.detail))
+      if (err instanceof ApiError) appMessage.error(String(err.detail))
     } finally {
       setSaving(false)
     }
@@ -74,10 +75,10 @@ export default function AdminUserGroupsPage() {
   const handleDelete = async (group: UserGroup) => {
     try {
       await userGroupsApi.remove(group.id)
-      message.success('用户组已删除')
+      appMessage.success('用户组已删除')
       void loadData()
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '删除用户组失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '删除用户组失败')
     }
   }
 
@@ -131,26 +132,39 @@ export default function AdminUserGroupsPage() {
       </div>
       <Card>
         {isCompact ? (
-          <div className="responsive-card-list" aria-label="用户组列表">
-            {groups.map((group) => (
-              <article className="responsive-data-card" key={group.id}>
-                <div className="responsive-data-card-heading">
-                  <strong>{group.name}</strong>
-                  <span className="responsive-data-card-secondary">创建于 {formatBeijingTime(group.created_at)}</span>
-                </div>
-                <div className="responsive-data-card-tags">
-                  {group.members.length ? group.members.map((member) => (
-                    <Tag key={member.id} color={member.is_active ? 'blue' : 'default'}>
-                      {member.display_name || member.username}
-                    </Tag>
-                  )) : <Text type="secondary">暂无成员</Text>}
-                </div>
-                <div className="responsive-data-card-actions">{groupActions(group)}</div>
-              </article>
-            ))}
-          </div>
+          <Spin spinning={loading}>
+            {groups.length === 0 ? (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无用户组" />
+            ) : (
+              <div className="responsive-card-list" aria-label="用户组列表">
+                {groups.map((group) => (
+                  <article className="responsive-data-card" key={group.id}>
+                    <div className="responsive-data-card-heading">
+                      <strong>{group.name}</strong>
+                      <span className="responsive-data-card-secondary">创建于 {formatBeijingTime(group.created_at)}</span>
+                    </div>
+                    <div className="responsive-data-card-tags">
+                      {group.members.length ? group.members.map((member) => (
+                        <Tag key={member.id} color={member.is_active ? 'blue' : 'default'}>
+                          {member.display_name || member.username}
+                        </Tag>
+                      )) : <Text type="secondary">暂无成员</Text>}
+                    </div>
+                    <div className="responsive-data-card-actions">{groupActions(group)}</div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </Spin>
         ) : (
-          <Table rowKey="id" columns={columns} dataSource={groups} loading={loading} pagination={false} />
+          <Table
+            rowKey="id"
+            columns={columns}
+            dataSource={groups}
+            loading={loading}
+            pagination={false}
+            scroll={{ x: 'max-content' }}
+          />
         )}
       </Card>
 

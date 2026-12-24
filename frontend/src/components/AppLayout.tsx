@@ -242,13 +242,13 @@ export default function AppLayout() {
                 },
               }}
             >
-              <div className="app-user-menu-trigger">
+              <button type="button" className="app-user-menu-trigger" aria-haspopup="menu" aria-label="账号菜单">
                 <Avatar size="small" icon={<UserOutlined />} />
                 <Text className="app-user-name">{user?.display_name || user?.username}</Text>
                 <Text className="app-user-role" type="secondary" style={{ fontSize: 12 }}>
                   {user?.role === 'admin' ? '管理员' : '普通用户'}
                 </Text>
-              </div>
+              </button>
             </Dropdown>
           </div>
         </Header>

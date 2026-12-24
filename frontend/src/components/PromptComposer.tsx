@@ -8,6 +8,7 @@ import { CloseOutlined } from '@ant-design/icons'
 import type { ChatImageAttachment, SelectedElementContext, TemplateItem } from '../types'
 import ElementRenderPreview from './ElementRenderPreview'
 import { shouldAttachPastedText } from '../utils/textAttachments'
+import { appMessage } from '../theme/appFeedback'
 
 export interface PromptComposerHandle {
   getPayload: () => { message: string; references: SelectedElementContext[]; templateIds: number[]; imageIds: string[] }
@@ -32,9 +33,11 @@ interface PromptComposerProps {
   onPasteImages?: (files: File[]) => void
   onPasteText?: (text: string) => void
   maxInlineTextTokens?: number
+  submitKeyMode?: 'enter' | 'ctrl_enter'
 }
 
-const PLACEHOLDER = '输入排版指令…（Shift+Enter 换行，Enter 发送）'
+const PLACEHOLDER_ENTER = '输入排版指令…（Shift+Enter 换行，Enter 发送）'
+const PLACEHOLDER_CTRL_ENTER = '输入排版指令…（Enter 换行，Ctrl/Cmd+Enter 发送）'
 const PREVIEW_CLOSE_DELAY_MS = 180
 const EMPTY_IMAGES: ChatImageAttachment[] = []
 const TOKEN_SELECTOR = '[data-reference-token], [data-template-token], [data-image-token], [data-image-group]'
@@ -87,7 +90,7 @@ export function resolveOutgoingReferences(
 
 /** 文本、元素和组件模板共用同一行流；令牌本身不可编辑，但可拖拽和移除。 */
 const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerProps>(function PromptComposer(
-  { value, references, templates, images = EMPTY_IMAGES, disabled, onChange, onSubmit, onRemoveReference, onDuplicateReference, onMoveReference, onRemoveTemplate, onRemoveImage, onMoveImage, acceptImages = false, onPasteImages, onPasteText, maxInlineTextTokens },
+  { value, references, templates, images = EMPTY_IMAGES, disabled, onChange, onSubmit, onRemoveReference, onDuplicateReference, onMoveReference, onRemoveTemplate, onRemoveImage, onMoveImage, acceptImages = false, onPasteImages, onPasteText, maxInlineTextTokens, submitKeyMode = 'enter' },
   ref,
 ) {
   const editorRef = useRef<HTMLDivElement>(null)
@@ -97,6 +100,7 @@ const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerProps>(fun
   const removedImageIdsRef = useRef(new Set<string>())
   const removedTemplateIdsRef = useRef(new Set<number>())
   const composingRef = useRef(false)
+  const compositionEndAtRef = useRef(0)
   const previewCloseTimerRef = useRef<number | null>(null)
   const previewRef = useRef<HTMLDivElement>(null)
   const [hoveredPreview, setHoveredPreview] = useState<{ context: SelectedElementContext; left: number; top: number; width: number } | null>(null)
@@ -454,7 +458,20 @@ const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerProps>(fun
 
   useImperativeHandle(ref, () => ({
     getPayload: payload,
-    focus: () => editorRef.current?.focus(),
+    focus: () => {
+      const editor = editorRef.current
+      if (!editor) return
+      editor.focus()
+      const selection = window.getSelection()
+      if (selection) {
+        const range = document.createRange()
+        range.selectNodeContents(editor)
+        range.collapse(false)
+        selection.removeAllRanges()
+        selection.addRange(range)
+        caretRef.current = range.cloneRange()
+      }
+    },
   }))
 
   useEffect(() => {
@@ -469,7 +486,18 @@ const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerProps>(fun
         const context = matched?.[1] === '元素' ? references[index] : undefined
         const template = matched?.[1] === '组件' ? templates[index] : undefined
         const image = matched?.[1] === '图片' ? images[index] : undefined
-        nodes.push(context ? createToken(context) : template ? createTemplateToken(template) : image ? createImageToken(image) : document.createTextNode(fragment))
+        if (context) nodes.push(createToken(context))
+        else if (template) nodes.push(createTemplateToken(template))
+        else if (image) nodes.push(createImageToken(image))
+        else if (fragment.includes('\n')) {
+          const parts = fragment.split('\n')
+          parts.forEach((part, partIdx) => {
+            if (part) nodes.push(document.createTextNode(part))
+            if (partIdx < parts.length - 1) nodes.push(document.createElement('br'))
+          })
+        } else if (fragment) {
+          nodes.push(document.createTextNode(fragment))
+        }
       }
       editor.replaceChildren(...nodes)
       caretRef.current = null
@@ -605,7 +633,16 @@ const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerProps>(fun
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
     const editor = editorRef.current
     const dragged = draggingTokenRef.current
-    if (!editor || !dragged) return
+    if (!dragged) {
+      const droppedImages = Array.from(event.dataTransfer?.files ?? []).filter((f) => f.type.startsWith('image/'))
+      if (droppedImages.length > 0 && !disabled) {
+        event.preventDefault()
+        if (acceptImages) onPasteImages?.(droppedImages)
+        else appMessage.info('当前模型暂不支持图片输入，请切换支持图片的模型')
+      }
+      return
+    }
+    if (!editor) return
     event.preventDefault()
     const sourceIndex = indexOfToken(dragged)
     const previousImageIds = imageTokenNodes().map((token) => token.dataset.imageToken!)
@@ -637,9 +674,20 @@ const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerProps>(fun
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if ((event.target as HTMLElement).closest('button')) return
-    if (event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault()
-      onSubmit()
+    if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229 || Date.now() - compositionEndAtRef.current < 50) return
+    if (event.key === 'Enter') {
+      const isModifierSubmit = event.ctrlKey || event.metaKey
+      if (submitKeyMode === 'ctrl_enter') {
+        if (isModifierSubmit) {
+          event.preventDefault()
+          onSubmit()
+        }
+        return
+      }
+      if (isModifierSubmit || (!event.shiftKey && !event.altKey)) {
+        event.preventDefault()
+        onSubmit()
+      }
     }
   }
 
@@ -650,8 +698,9 @@ const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerProps>(fun
       .map((item) => item.getAsFile())
       .filter((file): file is File => file !== null)
     event.preventDefault()
-    if (imageFiles.length > 0 && acceptImages) {
-      onPasteImages?.(imageFiles)
+    if (imageFiles.length > 0) {
+      if (acceptImages) onPasteImages?.(imageFiles)
+      else appMessage.info('当前模型暂不支持图片输入，请先切换支持图片的模型')
     }
     const text = event.clipboardData.getData('text/plain')
     if (onPasteText && shouldAttachPastedText(text, maxInlineTextTokens)) {
@@ -716,10 +765,10 @@ const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerProps>(fun
         role="textbox"
         aria-multiline="true"
         aria-label="排版指令"
-        data-placeholder={PLACEHOLDER}
-        onInput={emitChange}
+        data-placeholder={submitKeyMode === 'ctrl_enter' ? PLACEHOLDER_CTRL_ENTER : PLACEHOLDER_ENTER}
+        onInput={() => { if (!composingRef.current) emitChange() }}
         onCompositionStart={() => { composingRef.current = true }}
-        onCompositionEnd={() => { composingRef.current = false; emitChange() }}
+        onCompositionEnd={() => { composingRef.current = false; compositionEndAtRef.current = Date.now(); emitChange() }}
         onBlur={saveCaret}
         onKeyUp={saveCaret}
         onMouseUp={saveCaret}

@@ -39,6 +39,8 @@ export function applyLibraryImageToDom(
   if (target.kind === 'image') {
     const image = target.node as HTMLImageElement
     image.setAttribute('src', source)
+    image.removeAttribute('width')
+    image.removeAttribute('height')
     image.removeAttribute('data-crop-source')
     image.removeAttribute('data-crop-rect')
     image.removeAttribute('data-crop-rotation')

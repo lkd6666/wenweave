@@ -1,6 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
+import './styles/ux-enhancements.css'
 import App from './App.tsx'
 import { AppThemeProvider } from './theme/AppThemeProvider.tsx'
 import { AppBrandingProvider } from './brand/AppBrandingProvider.tsx'

@@ -1,14 +1,15 @@
 import { useAuthStore } from '../store/authStore'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Button, FloatButton, Modal, Tooltip, message } from 'antd'
-import { BellOutlined, MinusOutlined } from '@ant-design/icons'
+import { Button, FloatButton, Modal, Space, Tag, Tooltip, Typography } from 'antd'
+import { BellOutlined, ExportOutlined, LeftOutlined, MinusOutlined, RightOutlined } from '@ant-design/icons'
 import { useLocation, useNavigate } from 'react-router'
 import { ApiError } from '../api/client'
 import { cancelChatRun, chatApi } from '../api/chat'
 import { streamPendingChatUserQuestions } from '../api/chatUserQuestions'
+import { appMessage } from '../theme/appFeedback'
 import type { PendingChatUserQuestion } from '../types'
 import { shouldShowGlobalQuestionModal } from '../utils/chatQuestionNotifications'
-import UserQuestionPanel from './UserQuestionPanel'
+import UserQuestionPanel, { questionDeadlineMs } from './UserQuestionPanel'
 import type { UserQuestionAnswer } from './UserQuestionPanel'
 
 const USER_QUESTION_ACTIVITY_THROTTLE_MS = 10_000
@@ -44,6 +45,15 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof ApiError ? String(error.detail) : fallback
 }
 
+function formatRemaining(timeoutAt: string | null | undefined, now: number): string | null {
+  const deadline = questionDeadlineMs(timeoutAt)
+  if (!Number.isFinite(deadline)) return null
+  const remaining = Math.max(0, Math.ceil((deadline - now) / 1000))
+  const m = Math.floor(remaining / 60)
+  const s = remaining % 60
+  return `${m}:${String(s).padStart(2, '0')}`
+}
+
 interface GlobalUserQuestionNotificationsProps {
   systemName: string
   iconUrl: string
@@ -59,6 +69,9 @@ export default function GlobalUserQuestionNotifications({
   const [visibilityState, setVisibilityState] = useState<DocumentVisibilityState>(() => document.visibilityState)
   const [submittingQuestionId, setSubmittingQuestionId] = useState<string | null>(null)
   const [minimizedQuestionIds, setMinimizedQuestionIds] = useState<Set<string>>(() => new Set())
+  const [expandedQuestionId, setExpandedQuestionId] = useState<string | null>(null)
+  const [activeIndex, setActiveIndex] = useState(0)
+  const [now, setNow] = useState(() => Date.now())
   const answerRequestRef = useRef<{
     questionId: string
     answerKey: string
@@ -157,7 +170,7 @@ export default function GlobalUserQuestionNotifications({
           }
         }
       } catch {
-        // Browser policy failures fall back to the in-app modal when the page is visible again.
+        // Browser policy failures fall back to the in-app banner when the page is visible again.
       }
     })
   }, [iconUrl, navigate, questions, systemName, visibilityState])
@@ -170,10 +183,27 @@ export default function GlobalUserQuestionNotifications({
   const visibleQuestions = useMemo(() => questions.filter((item) => (
     shouldShowGlobalQuestionModal(location.pathname, visibilityState, item.document_id)
   )), [location.pathname, questions, visibilityState])
+
+  useEffect(() => {
+    if (visibleQuestions.length === 0) return
+    const timer = window.setInterval(() => setNow(Date.now()), 1_000)
+    return () => window.clearInterval(timer)
+  }, [visibleQuestions.length])
+
+  const activeVisibleQuestions = useMemo(() => visibleQuestions.filter((item) => (
+    !minimizedQuestionIds.has(item.question.id)
+  )), [minimizedQuestionIds, visibleQuestions])
   const minimizedVisibleQuestions = useMemo(() => visibleQuestions.filter((item) => (
     minimizedQuestionIds.has(item.question.id)
   )), [minimizedQuestionIds, visibleQuestions])
-  const currentQuestion = visibleQuestions.find((item) => !minimizedQuestionIds.has(item.question.id)) ?? null
+
+  const clampedIndex = activeVisibleQuestions.length > 0
+    ? Math.min(activeIndex, activeVisibleQuestions.length - 1)
+    : 0
+  const currentQuestion = activeVisibleQuestions[clampedIndex] ?? null
+  const expandedQuestion = expandedQuestionId
+    ? visibleQuestions.find((item) => item.question.id === expandedQuestionId) ?? null
+    : null
 
   useEffect(() => {
     const pendingIds = new Set(questions.map((item) => item.question.id))
@@ -181,6 +211,7 @@ export default function GlobalUserQuestionNotifications({
       const activeIds = new Set([...previous].filter((questionId) => pendingIds.has(questionId)))
       return activeIds.size === previous.size ? previous : activeIds
     })
+    setExpandedQuestionId((current) => (current && pendingIds.has(current) ? current : null))
   }, [questions])
 
   const removeQuestion = useCallback((questionId: string) => {
@@ -231,12 +262,13 @@ export default function GlobalUserQuestionNotifications({
         clientRequestId,
       )
       removeQuestion(questionId)
-      message.success('排版偏好已提交，任务将继续执行')
+      setExpandedQuestionId(null)
+      appMessage.success('排版偏好已提交，任务将继续执行')
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         await reconcileQuestion(item)
       } else {
-        message.error(errorMessage(error, '提交排版偏好失败'))
+        appMessage.error(errorMessage(error, '提交排版偏好失败'))
       }
     } finally {
       setSubmittingQuestionId(null)
@@ -245,10 +277,10 @@ export default function GlobalUserQuestionNotifications({
 
   const recordActivity = useCallback((item: PendingChatUserQuestion) => {
     if (submittingQuestionId) return
-    const now = Date.now()
+    const nowMs = Date.now()
     const previous = activityRef.current
-    if (previous?.questionId === item.question.id && now - previous.lastSentAt < USER_QUESTION_ACTIVITY_THROTTLE_MS) return
-    activityRef.current = { questionId: item.question.id, lastSentAt: now }
+    if (previous?.questionId === item.question.id && nowMs - previous.lastSentAt < USER_QUESTION_ACTIVITY_THROTTLE_MS) return
+    activityRef.current = { questionId: item.question.id, lastSentAt: nowMs }
     void chatApi.recordUserQuestionActivity(item.document_id, item.question.run_id, item.question.id)
       .catch(() => reconcileQuestion(item))
   }, [reconcileQuestion, submittingQuestionId])
@@ -260,20 +292,18 @@ export default function GlobalUserQuestionNotifications({
     try {
       await cancelChatRun(item.document_id, item.question.run_id)
       removeQuestion(questionId)
-      message.success('本轮排版任务已停止')
+      setExpandedQuestionId(null)
+      appMessage.success('本轮排版任务已停止')
     } catch (error) {
       await reconcileQuestion(item)
-      message.error(errorMessage(error, '停止排版任务失败'))
+      appMessage.error(errorMessage(error, '停止排版任务失败'))
     } finally {
       setSubmittingQuestionId(null)
     }
   }, [reconcileQuestion, removeQuestion, submittingQuestionId])
 
-  const questionCountLabel = visibleQuestions.length > 1
-    ? `（1/${visibleQuestions.length}）`
-    : ''
-
   const minimizeQuestions = () => {
+    setExpandedQuestionId(null)
     setMinimizedQuestionIds((previous) => {
       const next = new Set(previous)
       visibleQuestions.forEach((item) => next.add(item.question.id))
@@ -289,52 +319,149 @@ export default function GlobalUserQuestionNotifications({
     })
   }
 
+  const openDocument = (item: PendingChatUserQuestion) => {
+    setExpandedQuestionId(null)
+    navigate(`/editor/${item.document_id}`)
+  }
+
+  const bannerRemaining = currentQuestion ? formatRemaining(currentQuestion.question.timeout_at, now) : null
+  const earliestMinimizedRemaining = minimizedVisibleQuestions
+    .map((item) => formatRemaining(item.question.timeout_at, now))
+    .find(Boolean)
+
   return (
     <>
+      {currentQuestion && !expandedQuestion && (
+        <aside className="global-question-banner" role="region" aria-label="后台排版确认提醒">
+          <div className="global-question-banner-head">
+            <Space size={6} style={{ minWidth: 0 }}>
+              <Tag color="processing" style={{ marginInlineEnd: 0 }}>需要确认</Tag>
+              {activeVisibleQuestions.length > 1 && (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {clampedIndex + 1}/{activeVisibleQuestions.length}
+                </Typography.Text>
+              )}
+              {bannerRemaining && (
+                <Typography.Text type="warning" style={{ fontSize: 12, fontVariantNumeric: 'tabular-nums' }}>
+                  {bannerRemaining}
+                </Typography.Text>
+              )}
+            </Space>
+            <Space size={2}>
+              {activeVisibleQuestions.length > 1 && (
+                <>
+                  <Button
+                    type="text"
+                    size="small"
+                    aria-label="上一个待确认"
+                    icon={<LeftOutlined />}
+                    onClick={() => setActiveIndex((idx) => (idx - 1 + activeVisibleQuestions.length) % activeVisibleQuestions.length)}
+                  />
+                  <Button
+                    type="text"
+                    size="small"
+                    aria-label="下一个待确认"
+                    icon={<RightOutlined />}
+                    onClick={() => setActiveIndex((idx) => (idx + 1) % activeVisibleQuestions.length)}
+                  />
+                </>
+              )}
+              <Tooltip title="暂时收起">
+                <Button
+                  type="text"
+                  size="small"
+                  aria-label="暂时收起待确认提醒"
+                  icon={<MinusOutlined />}
+                  onClick={minimizeQuestions}
+                />
+              </Tooltip>
+            </Space>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <Typography.Text strong ellipsis={{ tooltip: currentQuestion.document_title }}>
+              《{currentQuestion.document_title}》
+            </Typography.Text>
+            <Typography.Paragraph type="secondary" style={{ fontSize: 13, marginBottom: 0 }} ellipsis={{ rows: 2 }}>
+              {currentQuestion.question.question}
+            </Typography.Paragraph>
+          </div>
+          <div className="global-question-banner-actions">
+            <Button size="small" icon={<ExportOutlined />} onClick={() => openDocument(currentQuestion)}>
+              前往该文档
+            </Button>
+            <Space size={6}>
+              <Button size="small" type="primary" onClick={() => setExpandedQuestionId(currentQuestion.question.id)}>
+                立即回复
+              </Button>
+            </Space>
+          </div>
+        </aside>
+      )}
+
       <Modal
         title={(
           <div className="global-user-question-modal-title">
-            <span>{currentQuestion ? `${currentQuestion.document_title} · 排版助手需要确认${questionCountLabel}` : '排版助手需要确认'}</span>
-            <Tooltip title="暂时收起">
-              <Button
-                type="text"
-                size="small"
-                shape="circle"
-                aria-label="暂时收起待确认弹窗"
-                icon={<MinusOutlined />}
-                onClick={minimizeQuestions}
-              />
-            </Tooltip>
+            <span>
+              {expandedQuestion
+                ? `${expandedQuestion.document_title} · 排版助手需要确认${visibleQuestions.length > 1 ? `（${visibleQuestions.findIndex((i) => i.question.id === expandedQuestion.question.id) + 1}/${visibleQuestions.length}）` : ''}`
+                : '排版助手需要确认'}
+            </span>
+            <Space size={4}>
+              {expandedQuestion && (
+                <Button
+                  type="link"
+                  size="small"
+                  icon={<ExportOutlined />}
+                  onClick={() => openDocument(expandedQuestion)}
+                >
+                  前往该文档
+                </Button>
+              )}
+              <Tooltip title="收起为提醒卡片">
+                <Button
+                  type="text"
+                  size="small"
+                  shape="circle"
+                  aria-label="收起待确认弹窗"
+                  icon={<MinusOutlined />}
+                  onClick={() => setExpandedQuestionId(null)}
+                />
+              </Tooltip>
+            </Space>
           </div>
         )}
-        open={currentQuestion !== null}
+        open={expandedQuestion !== null}
         footer={null}
         closable={false}
-        maskClosable={false}
-        keyboard={false}
+        maskClosable
+        keyboard
+        onCancel={() => setExpandedQuestionId(null)}
         width={640}
         destroyOnHidden
         className="global-user-question-modal"
       >
-        {currentQuestion && (
+        {expandedQuestion && (
           <UserQuestionPanel
-            key={currentQuestion.question.id}
-            question={currentQuestion.question}
-            submitting={submittingQuestionId === currentQuestion.question.id}
-            onAnswer={(answer) => { void answerQuestion(currentQuestion, answer) }}
-            onActivity={() => recordActivity(currentQuestion)}
-            onTimeoutElapsed={() => { void reconcileQuestion(currentQuestion) }}
-            onStop={() => { void stopQuestionRun(currentQuestion) }}
+            key={expandedQuestion.question.id}
+            question={expandedQuestion.question}
+            submitting={submittingQuestionId === expandedQuestion.question.id}
+            onAnswer={(answer) => { void answerQuestion(expandedQuestion, answer) }}
+            onActivity={() => recordActivity(expandedQuestion)}
+            onTimeoutElapsed={() => { void reconcileQuestion(expandedQuestion) }}
+            onStop={() => { void stopQuestionRun(expandedQuestion) }}
           />
         )}
       </Modal>
+
       {minimizedVisibleQuestions.length > 0 && (
         <FloatButton
           className="global-user-question-float"
           icon={<BellOutlined />}
           badge={{ count: minimizedVisibleQuestions.length }}
-          tooltip="恢复待确认弹窗"
-          aria-label={`恢复待确认弹窗，共 ${minimizedVisibleQuestions.length} 项`}
+          tooltip={earliestMinimizedRemaining
+            ? `恢复待确认提醒（剩余 ${earliestMinimizedRemaining}）`
+            : '恢复待确认提醒'}
+          aria-label={`恢复待确认提醒，共 ${minimizedVisibleQuestions.length} 项`}
           onClick={restoreQuestions}
         />
       )}

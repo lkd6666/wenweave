@@ -6,6 +6,7 @@ import {
   Button,
   Card,
   Checkbox,
+  Collapse,
   Empty,
   Form,
   Grid,
@@ -23,7 +24,6 @@ import {
   TimePicker,
   Tooltip,
   Typography,
-  message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import {
@@ -51,6 +51,7 @@ import type { CreateImageModelPayload, UpdateProviderPayload } from '../../api/a
 import { ApiError } from '../../api/client'
 import { userGroupsApi } from '../../api/userGroups'
 import { usersApi } from '../../api/users'
+import { appMessage } from '../../theme/appFeedback'
 import type { AIImageModelItem, AIModelItem, AIProviderItem, AvailabilityTimeRange, DiscoveredModelItem, ImageDeliveryMode, ModelDiscoveryResult, ProviderPresetItem, ProviderType, User, UserGroup } from '../../types'
 import { deriveModelTokenBudget, formatKTokens, tokensToWholeK } from '../../utils/modelTokenBudget'
 
@@ -101,11 +102,11 @@ function copyText(value: string, label: string) {
   if (!value) return
   if (navigator.clipboard?.writeText) {
     void navigator.clipboard.writeText(value).then(
-      () => message.success(`已复制${label}`),
-      () => message.warning(`复制${label}失败，请手动复制`),
+      () => appMessage.success(`已复制${label}`),
+      () => appMessage.warning(`复制${label}失败，请手动复制`),
     )
   } else {
-    message.warning(`当前浏览器不支持一键复制${label}`)
+    appMessage.warning(`当前浏览器不支持一键复制${label}`)
   }
 }
 
@@ -210,6 +211,7 @@ export default function AdminModelsPage() {
   const [editingModel, setEditingModel] = useState<AIModelItem | null>(null)
   const [modelForm] = Form.useForm()
   const [savingModel, setSavingModel] = useState(false)
+  const [advancedPanelKeys, setAdvancedPanelKeys] = useState<string[]>([])
   const [imageModelModalProviderId, setImageModelModalProviderId] = useState<number | null>(null)
   const [editingImageModel, setEditingImageModel] = useState<AIImageModelItem | null>(null)
   const [imageModelForm] = Form.useForm()
@@ -249,7 +251,13 @@ export default function AdminModelsPage() {
   const modelSupportsImages = Form.useWatch('is_multimodal', modelForm)
   const selectedThinkingEfforts = (Form.useWatch('thinking_efforts', modelForm) ?? []) as string[]
   const thinkingConfigText = Form.useWatch('thinking_config_text', modelForm)
+  const promptCacheEnabledValue = Form.useWatch('prompt_cache_enabled', modelForm)
   const selectedPresetProviderType = Form.useWatch('provider_type', presetForm) as ProviderType | undefined
+  const hasAdvancedThinkingConfigured = Boolean(
+    (typeof thinkingConfigText === 'string' && thinkingConfigText.trim())
+    || selectedThinkingEfforts.length > 0
+    || promptCacheEnabledValue,
+  )
   const defaultThinkingEffortOptions = Array.from(new Set([
     ...selectedThinkingEfforts,
     ...thinkingEffortsFromJson(thinkingConfigText),
@@ -292,7 +300,7 @@ export default function AdminModelsPage() {
       const data = await aiProvidersApi.list()
       setProviders(data.map((provider) => ({ ...provider, image_models: provider.image_models ?? [] })))
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '加载模型列表失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载模型列表失败')
     } finally {
       setLoading(false)
     }
@@ -302,7 +310,7 @@ export default function AdminModelsPage() {
     try {
       setPresets(await aiProvidersApi.listPresets())
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '加载模型预设失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载模型预设失败')
     }
   }
 
@@ -312,7 +320,7 @@ export default function AdminModelsPage() {
       setAccessUsers(users)
       setAccessGroups(groups)
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '加载授权对象失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载授权对象失败')
     }
   }
 
@@ -360,19 +368,19 @@ export default function AdminModelsPage() {
         }
         if (values.api_key) payload.api_key = values.api_key
         await aiProvidersApi.update(editingProvider.id, payload)
-        message.success('Provider 已更新')
+        appMessage.success('Provider 已更新')
       } else {
         await aiProvidersApi.create({
           ...values,
           is_enabled: values.is_enabled,
           availability_time_ranges: availabilityTimeRangesPayload(values.availability_time_ranges),
         })
-        message.success('Provider 创建成功')
+        appMessage.success('Provider 创建成功')
       }
       setProviderModalOpen(false)
       loadProviders()
     } catch (err) {
-      if (err instanceof ApiError) message.error(String(err.detail))
+      if (err instanceof ApiError) appMessage.error(String(err.detail))
     } finally {
       setSavingProvider(false)
     }
@@ -381,25 +389,26 @@ export default function AdminModelsPage() {
   const handleDeleteProvider = async (provider: AIProviderItem) => {
     try {
       await aiProvidersApi.remove(provider.id)
-      message.success('Provider 已删除')
+      appMessage.success('Provider 已删除')
       loadProviders()
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '删除失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '删除失败')
     }
   }
 
   const handleProviderEnabledChange = async (provider: AIProviderItem, isEnabled: boolean) => {
     try {
       await aiProvidersApi.update(provider.id, { is_enabled: isEnabled })
-      message.success(isEnabled ? 'Provider 已启用' : 'Provider 已停用')
+      appMessage.success(isEnabled ? 'Provider 已启用' : 'Provider 已停用')
       void loadProviders()
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '更新 Provider 状态失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '更新 Provider 状态失败')
     }
   }
 
   const openCreateModel = (providerId: number) => {
     setEditingModel(null)
+    setAdvancedPanelKeys([])
     modelForm.resetFields()
     modelForm.setFieldsValue({
       is_default: false,
@@ -449,11 +458,11 @@ export default function AdminModelsPage() {
         const payload: CreateImageModelPayload = normalizedValues
         await aiProvidersApi.createImageModel(imageModelModalProviderId, payload)
       }
-      message.success('图片模型已保存')
+      appMessage.success('图片模型已保存')
       setImageModelModalProviderId(null)
       void loadProviders()
     } catch (err) {
-      if (err instanceof ApiError) message.error(String(err.detail))
+      if (err instanceof ApiError) appMessage.error(String(err.detail))
     } finally {
       setSavingImageModel(false)
     }
@@ -462,20 +471,20 @@ export default function AdminModelsPage() {
   const handleDeleteImageModel = async (model: AIImageModelItem) => {
     try {
       await aiProvidersApi.removeImageModel(model.id)
-      message.success('图片模型已删除')
+      appMessage.success('图片模型已删除')
       void loadProviders()
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '删除图片模型失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '删除图片模型失败')
     }
   }
 
   const handleImageModelEnabledChange = async (model: AIImageModelItem, isEnabled: boolean) => {
     try {
       await aiProvidersApi.updateImageModel(model.id, { is_enabled: isEnabled })
-      message.success(isEnabled ? '图片模型已启用' : '图片模型已停用')
+      appMessage.success(isEnabled ? '图片模型已启用' : '图片模型已停用')
       void loadProviders()
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '更新图片模型状态失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '更新图片模型状态失败')
     }
   }
 
@@ -608,6 +617,7 @@ export default function AdminModelsPage() {
 
   const openEditModel = (model: AIModelItem) => {
     setEditingModel(model)
+    setAdvancedPanelKeys([])
     modelForm.setFieldsValue({
       model_name: model.model_name,
       display_name: model.display_name,
@@ -647,6 +657,7 @@ export default function AdminModelsPage() {
           if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') throw new Error('invalid')
           thinkingConfig = parsed
         } catch {
+          setAdvancedPanelKeys(['advanced'])
           modelForm.setFields([{ name: 'thinking_config_text', errors: ['请输入合法的 JSON 对象'] }])
           return
         }
@@ -697,6 +708,7 @@ export default function AdminModelsPage() {
       }
       const defaultThinkingEffort = values.default_thinking_effort ?? 'auto'
       if (defaultThinkingEffort !== 'auto' && !thinkingEfforts(thinkingConfig).includes(defaultThinkingEffort)) {
+        setAdvancedPanelKeys(['advanced'])
         modelForm.setFields([{
           name: 'default_thinking_effort',
           errors: ['默认思考强度必须已在上方启用或高级 JSON 中配置'],
@@ -719,7 +731,7 @@ export default function AdminModelsPage() {
           prompt_cache_enabled: supportsPromptCache && Boolean(values.prompt_cache_enabled),
           thinking_config: thinkingConfig,
         })
-        message.success('模型已更新')
+        appMessage.success('模型已更新')
       } else {
         await aiProvidersApi.createModel(modelModalProviderId, {
           model_name: values.model_name,
@@ -736,13 +748,13 @@ export default function AdminModelsPage() {
           prompt_cache_enabled: supportsPromptCache && Boolean(values.prompt_cache_enabled),
           thinking_config: thinkingConfig,
         })
-        message.success('模型已添加')
+        appMessage.success('模型已添加')
       }
       setModelModalProviderId(null)
       setEditingModel(null)
       loadProviders()
     } catch (err) {
-      if (err instanceof ApiError) message.error(String(err.detail))
+      if (err instanceof ApiError) appMessage.error(String(err.detail))
     } finally {
       setSavingModel(false)
     }
@@ -753,27 +765,27 @@ export default function AdminModelsPage() {
       await aiProvidersApi.updateModel(model.id, { is_default: true })
       loadProviders()
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '设置失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '设置失败')
     }
   }
 
   const handleModelEnabledChange = async (model: AIModelItem, isEnabled: boolean) => {
     try {
       await aiProvidersApi.updateModel(model.id, { is_enabled: isEnabled })
-      message.success(isEnabled ? '模型已启用' : '模型已停用')
+      appMessage.success(isEnabled ? '模型已启用' : '模型已停用')
       void loadProviders()
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '更新模型状态失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '更新模型状态失败')
     }
   }
 
   const handleDeleteModel = async (model: AIModelItem) => {
     try {
       await aiProvidersApi.removeModel(model.id)
-      message.success('模型已删除')
+      appMessage.success('模型已删除')
       loadProviders()
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '删除失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '删除失败')
     }
   }
 
@@ -790,7 +802,7 @@ export default function AdminModelsPage() {
       setAccessUsers(users)
       setAccessGroups(groups)
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '加载授权对象失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载授权对象失败')
     } finally {
       setLoadingAccessTargets(false)
     }
@@ -807,11 +819,11 @@ export default function AdminModelsPage() {
         allowed_user_ids: restricted ? (values.allowed_user_ids ?? []) : [],
         allowed_group_ids: restricted ? (values.allowed_group_ids ?? []) : [],
       })
-      message.success('模型使用范围已更新')
+      appMessage.success('模型使用范围已更新')
       setAccessModalModel(null)
       void loadProviders()
     } catch (err) {
-      if (err instanceof ApiError) message.error(String(err.detail))
+      if (err instanceof ApiError) appMessage.error(String(err.detail))
     } finally {
       setSavingAccess(false)
     }
@@ -823,7 +835,7 @@ export default function AdminModelsPage() {
     try {
       const result = await aiProvidersApi.testConnection(provider.id, model.model_name)
       if (result.success) {
-        message.success(result.message)
+        appMessage.success(result.message)
       } else {
         showFriendlyErrorModal(result.message, { context: 'model_test', title: '模型连接测试失败' })
       }
@@ -837,7 +849,7 @@ export default function AdminModelsPage() {
   const openPresetInstall = () => {
     const firstPreset = presets[0]
     if (!firstPreset) {
-      message.warning('模型预设仍在加载，请稍后重试')
+      appMessage.warning('模型预设仍在加载，请稍后重试')
       return
     }
     setSelectedPresetId(firstPreset.id)
@@ -874,7 +886,7 @@ export default function AdminModelsPage() {
       setPresetDiscovery(result)
       presetForm.setFieldValue('model_names', [])
     } catch (err) {
-      if (err instanceof ApiError) message.error(String(err.detail))
+      if (err instanceof ApiError) appMessage.error(String(err.detail))
     } finally {
       setDiscoveringPresetModels(false)
     }
@@ -891,7 +903,7 @@ export default function AdminModelsPage() {
     if (!selectedPresetId) return
     try {
       if (!presetDiscovery) {
-        message.warning('请先获取该 API Key 当前可用的模型')
+        appMessage.warning('请先获取该 API Key 当前可用的模型')
         return
       }
       const values = await presetForm.validateFields()
@@ -904,11 +916,11 @@ export default function AdminModelsPage() {
         name: values.name,
         set_as_default: values.set_as_default,
       })
-      message.success('模型预设已添加')
+      appMessage.success('模型预设已添加')
       setPresetModalOpen(false)
       void loadProviders()
     } catch (err) {
-      if (err instanceof ApiError) message.error(String(err.detail))
+      if (err instanceof ApiError) appMessage.error(String(err.detail))
     } finally {
       setInstallingPreset(false)
     }
@@ -926,7 +938,7 @@ export default function AdminModelsPage() {
         result.models.filter((model) => !existingNames.has(model.model_name)).map((model) => model.model_name),
       )
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '获取模型列表失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '获取模型列表失败')
     } finally {
       setDiscoveringProviderId(null)
     }
@@ -963,12 +975,12 @@ export default function AdminModelsPage() {
       setImportingModels(true)
       const result = await aiProvidersApi.createModelsBulk(discoverModalProvider.id, { models })
       const skipped = result.skipped_model_names.length
-      message.success(`已添加 ${result.created.length} 个模型${skipped ? `，跳过 ${skipped} 个已存在模型` : ''}`)
+      appMessage.success(`已添加 ${result.created.length} 个模型${skipped ? `，跳过 ${skipped} 个已存在模型` : ''}`)
       setDiscoverModalProvider(null)
       setDiscovery(null)
       void loadProviders()
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '批量添加模型失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '批量添加模型失败')
     } finally {
       setImportingModels(false)
     }
@@ -2049,63 +2061,89 @@ export default function AdminModelsPage() {
               </Form.Item>
             </div>
           </div>
-          <Form.Item
-            name="thinking_efforts"
-            label="思考强度"
-            extra={isAnthropicProvider
-              ? 'Claude 通过 Anthropic adaptive thinking 与 output_config.effort 传递强度。'
-              : isGeminiNativeProvider
-                ? 'Gemini 2.5 使用 thinkingBudget；Gemini 3 使用 thinkingLevel。'
-                : 'OpenAI 兼容协议通过 reasoning_effort 传递极简、低、中、高、超高或最大强度。'}
-          >
-            <Checkbox.Group
-            options={isAnthropicProvider
-              ? THINKING_EFFORT_OPTIONS.filter((option) => option.value !== 'minimal')
-              : isGeminiNativeProvider
-                ? THINKING_EFFORT_OPTIONS.filter((option) => ['minimal', 'low', 'medium', 'high', 'max'].includes(option.value))
-              : THINKING_EFFORT_OPTIONS}
-            />
-          </Form.Item>
-          <Form.Item
-            name="default_thinking_effort"
-            label="默认思考强度"
-            extra="聊天设置选择“默认”时使用；自动会沿用高级 JSON 的 enabled 参数。"
-          >
-            <Select
-              options={[
-                { value: 'auto', label: '自动（使用 enabled 参数）' },
-                ...defaultThinkingEffortOptions,
-              ]}
-            />
-          </Form.Item>
-          {supportsPromptCache && (
-            <Form.Item
-              name="prompt_cache_enabled"
-              label="提示缓存优化"
-              valuePropName="checked"
-              extra="请在当前模型和网关验证后开启。按供应商协议启用稳定缓存键或原生缓存边界，分离固定规则与最新状态，并保留工具历史的稳定前缀；关闭后恢复原提示传递方式。缓存命中由上游服务决定，不会复用旧回答。"
-            >
-              <Switch />
-            </Form.Item>
-          )}
-          <Form.Item
-            name="thinking_config_text"
-            label="高级思考参数 JSON（可选）"
-            extra={isAnthropicProvider
-              ? 'Claude 示例：{"enabled":{"thinking":{"type":"adaptive"},"effort":"medium"},"disabled":{},"efforts":{"xhigh":{"thinking":{"type":"adaptive"},"effort":"xhigh"}}}'
-              : isGeminiNativeProvider
-                ? 'Gemini 示例：{"enabled":{"thinkingConfig":{"includeThoughts":true,"thinkingBudget":-1}},"disabled":{"thinkingConfig":{"includeThoughts":false,"thinkingBudget":0}}}'
-                : 'OpenAI 示例：{"enabled":{"reasoning_effort":"medium"},"disabled":{"reasoning_effort":"none"},"efforts":{"high":{"reasoning_effort":"high"}}}'}
-          >
-            <Input.TextArea
-              autoSize={{ minRows: 3, maxRows: 8 }}
-            placeholder={isAnthropicProvider
-              ? '例如：{"enabled":{"thinking":{"type":"adaptive"},"effort":"medium"}}'
-              : isGeminiNativeProvider
-                ? '例如：{"enabled":{"thinkingConfig":{"includeThoughts":true,"thinkingBudget":-1}}}'
-                : '例如：{"enabled":{"reasoning_effort":"medium"},"disabled":{"reasoning_effort":"none"}}'}
-            />
-          </Form.Item>
+          <Collapse
+            size="small"
+            activeKey={advancedPanelKeys}
+            onChange={(keys) => setAdvancedPanelKeys(Array.isArray(keys) ? keys.map(String) : [String(keys)])}
+            items={[
+              {
+                key: 'advanced',
+                forceRender: true,
+                label: (
+                  <Space size={8} wrap>
+                    <span>高级推理与缓存参数</span>
+                    {hasAdvancedThinkingConfigured ? (
+                      <Tag color="blue" style={{ marginInlineEnd: 0 }}>已配置</Tag>
+                    ) : (
+                      <Text type="secondary" style={{ fontSize: 12 }}>思考强度、提示缓存与自定义 JSON</Text>
+                    )}
+                  </Space>
+                ),
+                children: (
+                  <>
+                    <Form.Item
+                      name="thinking_efforts"
+                      label="思考强度"
+                      extra={isAnthropicProvider
+                        ? 'Claude 通过 Anthropic adaptive thinking 与 output_config.effort 传递强度。'
+                        : isGeminiNativeProvider
+                          ? 'Gemini 2.5 使用 thinkingBudget；Gemini 3 使用 thinkingLevel。'
+                          : 'OpenAI 兼容协议通过 reasoning_effort 传递极简、低、中、高、超高或最大强度。'}
+                    >
+                      <Checkbox.Group
+                        options={isAnthropicProvider
+                          ? THINKING_EFFORT_OPTIONS.filter((option) => option.value !== 'minimal')
+                          : isGeminiNativeProvider
+                            ? THINKING_EFFORT_OPTIONS.filter((option) => ['minimal', 'low', 'medium', 'high', 'max'].includes(option.value))
+                            : THINKING_EFFORT_OPTIONS}
+                      />
+                    </Form.Item>
+                    <Form.Item
+                      name="default_thinking_effort"
+                      label="默认思考强度"
+                      extra="聊天设置选择“默认”时使用；自动会沿用高级 JSON 的 enabled 参数。"
+                    >
+                      <Select
+                        options={[
+                          { value: 'auto', label: '自动（使用 enabled 参数）' },
+                          ...defaultThinkingEffortOptions,
+                        ]}
+                      />
+                    </Form.Item>
+                    {supportsPromptCache && (
+                      <Form.Item
+                        name="prompt_cache_enabled"
+                        label="提示缓存优化"
+                        valuePropName="checked"
+                        extra="请在当前模型和网关验证后开启。按供应商协议启用稳定缓存键或原生缓存边界，分离固定规则与最新状态，并保留工具历史的稳定前缀；关闭后恢复原提示传递方式。缓存命中由上游服务决定，不会复用旧回答。"
+                      >
+                        <Switch />
+                      </Form.Item>
+                    )}
+                    <Form.Item
+                      name="thinking_config_text"
+                      label="高级思考参数 JSON（可选）"
+                      style={{ marginBottom: 0 }}
+                      extra={isAnthropicProvider
+                        ? 'Claude 示例：{"enabled":{"thinking":{"type":"adaptive"},"effort":"medium"},"disabled":{},"efforts":{"xhigh":{"thinking":{"type":"adaptive"},"effort":"xhigh"}}}'
+                        : isGeminiNativeProvider
+                          ? 'Gemini 示例：{"enabled":{"thinkingConfig":{"includeThoughts":true,"thinkingBudget":-1}},"disabled":{"thinkingConfig":{"includeThoughts":false,"thinkingBudget":0}}}'
+                          : 'OpenAI 示例：{"enabled":{"reasoning_effort":"medium"},"disabled":{"reasoning_effort":"none"},"efforts":{"high":{"reasoning_effort":"high"}}}'}
+                    >
+                      <Input.TextArea
+                        autoSize={{ minRows: 3, maxRows: 8 }}
+                        placeholder={isAnthropicProvider
+                          ? '例如：{"enabled":{"thinking":{"type":"adaptive"},"effort":"medium"}}'
+                          : isGeminiNativeProvider
+                            ? '例如：{"enabled":{"thinkingConfig":{"includeThoughts":true,"thinkingBudget":-1}}}'
+                            : '例如：{"enabled":{"reasoning_effort":"medium"},"disabled":{"reasoning_effort":"none"}}'}
+                      />
+                    </Form.Item>
+                  </>
+                ),
+              },
+            ]}
+          />
         </Form>
       </Modal>
 

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Button, Checkbox, Descriptions, Input, Modal, Segmented, Spin } from 'antd'
+import { Alert, Button, Checkbox, Descriptions, Input, Modal, Segmented, Spin, Tooltip } from 'antd'
 import {
   LinkOutlined,
   ReloadOutlined,
@@ -17,6 +17,7 @@ import {
 import { frameDocumentWithNewWindowLinks, SANDBOX_SAME_ORIGIN_ALLOW_NEW_WINDOW } from '../utils/frameLinks'
 import { WechatCaptureFallback, type CaptureUiState } from './WechatCaptureFallback'
 import LayoutPasteEditor from './LayoutPasteEditor'
+import './ResourcePanelsPolish.css'
 
 export { LayoutCaptureInstallGuide } from './WechatCaptureFallback'
 
@@ -63,8 +64,9 @@ export default function LayoutImitationModal({
 }: LayoutImitationModalProps) {
   const [url, setUrl] = useState('')
   const [inputMode, setInputMode] = useState<'url' | 'text' | 'html'>('url')
-  const [pastedContent, setPastedContent] = useState('')
-  const [clipboardHtml, setClipboardHtml] = useState('')
+  const [richClipboardHtml, setRichClipboardHtml] = useState('')
+  const [richPlainText, setRichPlainText] = useState('')
+  const [htmlSource, setHtmlSource] = useState('')
   const [downloadExternalImages, setDownloadExternalImages] = useState(false)
   const [reference, setReference] = useState<LayoutReferencePreview | null>(null)
   const [parsing, setParsing] = useState(false)
@@ -110,8 +112,9 @@ export default function LayoutImitationModal({
 
     setUrl('')
     setInputMode('url')
-    setPastedContent('')
-    setClipboardHtml('')
+    setRichClipboardHtml('')
+    setRichPlainText('')
+    setHtmlSource('')
     setDownloadExternalImages(false)
     setReference(null)
     setError(null)
@@ -127,7 +130,13 @@ export default function LayoutImitationModal({
   const srcDoc = useMemo(() => reference ? previewDocument(reference.preview_html) : '', [reference])
 
   const parseReference = async () => {
-    const value = (inputMode === 'url' ? url : inputMode === 'text' ? clipboardHtml || pastedContent : pastedContent).trim()
+    const value = (
+      inputMode === 'url'
+        ? url
+        : inputMode === 'text'
+          ? richClipboardHtml || richPlainText
+          : htmlSource
+    ).trim()
     if (!value) {
       setError(inputMode === 'url' ? '请输入公开文章链接' : '请粘贴参考原文或 HTML 源码')
       return
@@ -144,8 +153,11 @@ export default function LayoutImitationModal({
     setAssetsConfirmed(false)
     setSelectedAssetIds([])
     try {
-      const parsed = inputMode === 'url' ? await layoutReferencesApi.preview(value)
-        : await layoutReferencesApi.paste(clipboardHtml || value, clipboardHtml || inputMode === 'html' ? 'html' : 'text', '', downloadExternalImages)
+      const parsed = inputMode === 'url'
+        ? await layoutReferencesApi.preview(value)
+        : inputMode === 'text'
+          ? await layoutReferencesApi.paste(richClipboardHtml || value, richClipboardHtml ? 'html' : 'text', '', downloadExternalImages)
+          : await layoutReferencesApi.paste(value, 'html', '', downloadExternalImages)
       if (requestVersionRef.current !== requestVersion) return
       setReference(parsed)
       setSelectedAssetIds(parsed.assets.filter((asset) => asset.default_selected).map((asset) => asset.asset_id))
@@ -190,7 +202,16 @@ export default function LayoutImitationModal({
     }
   }
 
+  const cancelBrowserCapture = () => {
+    bridgeRef.current?.cancel()
+    setCaptureError(null)
+    setCaptureState('ready')
+  }
+
   const hasSelectedAssets = selectedAssetIds.length > 0
+  const totalAssetsCount = reference?.assets.length ?? 0
+  const allAssetsSelected = totalAssetsCount > 0 && selectedAssetIds.length === totalAssetsCount
+  const someAssetsSelected = selectedAssetIds.length > 0 && selectedAssetIds.length < totalAssetsCount
 
   const toggleAsset = (assetId: string, checked: boolean) => {
     setSelectedAssetIds((current) => {
@@ -200,8 +221,32 @@ export default function LayoutImitationModal({
     })
   }
 
+  const toggleAllAssets = (checked: boolean) => {
+    if (!reference) return
+    if (checked) {
+      setSelectedAssetIds(reference.assets.map((asset) => asset.asset_id))
+    } else {
+      setSelectedAssetIds([])
+      setAssetsConfirmed(false)
+    }
+  }
+
+  const confirmDisabledReason = !modelAvailable
+    ? '请先在排版助手中选择可用模型'
+    : streaming
+      ? '当前 AI 正在生成中，请等待结束后再开始模仿'
+      : !reference
+        ? inputMode === 'url'
+          ? '请先输入文章链接并点击“解析”'
+          : '请先输入内容并点击“解析粘贴内容”'
+        : hasSelectedAssets && !assetsConfirmed
+          ? '请先勾选确认已取得所选参考图片素材的复用授权'
+          : ''
+
+  const confirmDisabled = Boolean(confirmDisabledReason)
+
   const confirm = () => {
-    if (!reference || streaming || !modelAvailable || (hasSelectedAssets && !assetsConfirmed)) return
+    if (confirmDisabled || !reference) return
     onConfirm(reference, assetsConfirmed, selectedAssetIds, imitationStrength)
   }
 
@@ -214,15 +259,24 @@ export default function LayoutImitationModal({
       className="layout-imitation-modal"
       destroyOnHidden
       footer={(
-        <div className="layout-imitation-modal-actions">
-          <Button onClick={onClose}>取消</Button>
-          <Button
-            type="primary"
-            disabled={!reference || streaming || !modelAvailable || (hasSelectedAssets && !assetsConfirmed)}
-            onClick={confirm}
-          >
-            确认并开始模仿
-          </Button>
+        <div className="layout-imitation-modal-actions layout-imitation-modal-actions-wrap">
+          {confirmDisabledReason && (
+            <span className="layout-imitation-disabled-reason">{confirmDisabledReason}</span>
+          )}
+          <div className="layout-imitation-modal-actions-buttons">
+            <Button onClick={onClose}>取消</Button>
+            <Tooltip title={confirmDisabledReason || undefined}>
+              <span>
+                <Button
+                  type="primary"
+                  disabled={confirmDisabled}
+                  onClick={confirm}
+                >
+                  确认并开始模仿
+                </Button>
+              </span>
+            </Tooltip>
+          </div>
         </div>
       )}
     >
@@ -233,14 +287,21 @@ export default function LayoutImitationModal({
             requestVersionRef.current += 1
             bridgeRef.current?.cancel()
             setInputMode(value as 'url' | 'text' | 'html')
-            setReference(null); setError(null); setWechatFallback(null); setParsing(false)
-            setClipboardHtml(''); setPastedContent('')
+            setReference(null)
+            setError(null)
+            setWechatFallback(null)
+            setCaptureState('idle')
+            setCaptureError(null)
+            setParsing(false)
+            setAssetsConfirmed(false)
+            setSelectedAssetIds([])
             setDownloadExternalImages(false)
           }} />
         {inputMode === 'url' ? (
         <div className="layout-imitation-url-row">
           <Input
             value={url}
+            allowClear
             disabled={parsing}
             prefix={<LinkOutlined />}
             placeholder="粘贴公开文章链接（公众号文章优先）"
@@ -256,21 +317,21 @@ export default function LayoutImitationModal({
             }}
             onPressEnter={() => { void parseReference() }}
           />
-          <Button icon={<ReloadOutlined />} loading={parsing} onClick={() => { void parseReference() }}>
+          <Button type={!reference ? 'primary' : 'default'} icon={<ReloadOutlined />} loading={parsing} onClick={() => { void parseReference() }}>
             解析
           </Button>
         </div>
         ) : <>
-          {inputMode === 'text' ? <LayoutPasteEditor value={clipboardHtml} disabled={parsing}
+          {inputMode === 'text' ? <LayoutPasteEditor value={richClipboardHtml} disabled={parsing}
             onChange={(html, text) => {
-              setClipboardHtml(html)
-              setPastedContent(text)
+              setRichClipboardHtml(html)
+              setRichPlainText(text)
               setReference(null)
               setError(null)
             }} onError={setError} /> : <Input.TextArea aria-label="参考 HTML 源码"
-            value={pastedContent} disabled={parsing} autoSize={{ minRows: 8, maxRows: 16 }}
+            value={htmlSource} disabled={parsing} autoSize={{ minRows: 8, maxRows: 16 }}
             placeholder="粘贴完整 HTML 或正文片段…"
-            onChange={(event) => { setPastedContent(event.target.value); setClipboardHtml(''); setReference(null) }}
+            onChange={(event) => { setHtmlSource(event.target.value); setReference(null); setError(null) }}
             />}
           <small>{inputMode === 'text' ? '粘贴后直接显示排版，可继续编辑并保留样式。支持最多 5MB 内容。' : '支持最多 5MB 内容，解析后预览。'}</small>
           <Checkbox checked={downloadExternalImages} disabled={parsing}
@@ -284,11 +345,11 @@ export default function LayoutImitationModal({
             转存外部图片
           </Checkbox>
           <small>勾选后，解析时下载可访问的公网图片；预览后可选择要用于排版的素材。未勾选时仅保留内嵌图片。</small>
-          <Button loading={parsing} icon={<ReloadOutlined />} onClick={() => { void parseReference() }}>解析粘贴内容</Button>
+          <Button type={!reference ? 'primary' : 'default'} loading={parsing} icon={<ReloadOutlined />} onClick={() => { void parseReference() }}>解析粘贴内容</Button>
         </>}
-        {!modelAvailable && <Alert type="warning" showIcon message="请先在排版助手中选择可用模型" />}
+        {!modelAvailable && <Alert type="warning" showIcon title="请先在排版助手中选择可用模型" />}
         {error && <FriendlyErrorAlert error={error} context="layout" title="参考排版提取失败" />}
-        {parsing && <div className="layout-imitation-loading"><Spin tip={inputMode !== 'url' && downloadExternalImages ? '正在转存外部图片并提取参考排版…' : '正在提取参考排版…'} /></div>}
+        {parsing && <div className="layout-imitation-loading"><Spin description={inputMode !== 'url' && downloadExternalImages ? '正在转存外部图片并提取参考排版…' : '正在提取参考排版…'} /></div>}
         {wechatFallback && !parsing && (
           <WechatCaptureFallback
             verification={wechatFallback}
@@ -297,6 +358,7 @@ export default function LayoutImitationModal({
             purpose="layout_reference"
             onDetect={() => { void detectExtension() }}
             onStart={() => { void startBrowserCapture() }}
+            onCancel={cancelBrowserCapture}
           />
         )}
         {reference && !parsing && (
@@ -325,23 +387,35 @@ export default function LayoutImitationModal({
                 {imitationStrength === 'maximum' && '严格复刻复杂容器、flex 关系、尺寸、定位与层叠。'}
               </small>
             </div>
-            {reference.warning && <Alert type="warning" showIcon message={reference.warning} />}
+            {reference.warning && <Alert type="warning" showIcon title={reference.warning} />}
             {reference.assets.length > 0 && (
-              <div className="layout-imitation-assets" aria-label="参考图片素材选择">
-                {reference.assets.map((asset) => {
-                  const selected = selectedAssetIds.includes(asset.asset_id)
-                  return (
-                    <label className={`layout-imitation-asset${selected ? ' is-selected' : ''}`} key={asset.asset_id}>
-                      <Checkbox checked={selected} onChange={(event) => toggleAsset(asset.asset_id, event.target.checked)} />
-                      <img src={asset.preview_url} alt="" />
-                      <span className="layout-imitation-asset-meta">
-                        <b>{asset.role}</b>
-                        <small>{asset.width && asset.height ? `${asset.width} × ${asset.height}` : asset.content_type}，使用 {asset.usage_count} 次</small>
-                      </span>
-                    </label>
-                  )
-                })}
-              </div>
+              <>
+                <div className="layout-imitation-assets-bar">
+                  <span>参考图片素材（已选 {selectedAssetIds.length} / {reference.assets.length}）</span>
+                  <Checkbox
+                    checked={allAssetsSelected}
+                    indeterminate={someAssetsSelected}
+                    onChange={(event) => toggleAllAssets(event.target.checked)}
+                  >
+                    {allAssetsSelected ? '取消全选' : '全选'}
+                  </Checkbox>
+                </div>
+                <div className="layout-imitation-assets" aria-label="参考图片素材选择">
+                  {reference.assets.map((asset) => {
+                    const selected = selectedAssetIds.includes(asset.asset_id)
+                    return (
+                      <label className={`layout-imitation-asset${selected ? ' is-selected' : ''}`} key={asset.asset_id}>
+                        <Checkbox checked={selected} onChange={(event) => toggleAsset(asset.asset_id, event.target.checked)} />
+                        <img src={asset.preview_url} alt="" />
+                        <span className="layout-imitation-asset-meta">
+                          <b>{asset.role}</b>
+                          <small>{asset.width && asset.height ? `${asset.width} × ${asset.height}` : asset.content_type}，使用 {asset.usage_count} 次</small>
+                        </span>
+                      </label>
+                    )
+                  })}
+                </div>
+              </>
             )}
             {hasSelectedAssets && (
               <Checkbox checked={assetsConfirmed} onChange={(event) => setAssetsConfirmed(event.target.checked)}>

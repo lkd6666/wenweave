@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { formatBeijingTime } from '../utils/beijingTime'
-import { Button, Card, Dropdown, Empty, Grid, Input, List, Modal, Pagination, Select, Space, Tabs, Tag, Tooltip, Typography, message } from 'antd'
+import { Button, Card, Dropdown, Empty, Grid, Input, List, Modal, Pagination, Select, Space, Spin, Tabs, Tag, Tooltip, Typography } from 'antd'
 import type { MenuProps } from 'antd'
 import {
   DeleteOutlined,
@@ -17,6 +17,7 @@ import {
   MoreOutlined,
   SafetyCertificateOutlined,
   SendOutlined,
+  ShareAltOutlined,
   UploadOutlined,
 } from '@ant-design/icons'
 import { useNavigate } from 'react-router'
@@ -26,6 +27,7 @@ import { workbenchApi } from '../api/workbench'
 import type { Page, WorkbenchDocument, WorkbenchGroupedPage } from '../api/workbench'
 import { wechatAccountsApi } from '../api/wechatAccounts'
 import { ApiError } from '../api/client'
+import DocumentShareModal from '../components/DocumentShareModal'
 import ImportReviewModal from '../components/ImportReviewModal'
 import LinkImportReviewModal from '../components/LinkImportReviewModal'
 import VisibilitySettingsModal from '../components/VisibilitySettingsModal'
@@ -35,6 +37,7 @@ import type { DirectImportProgress } from '../imports/directImportUpload'
 import type { ParsedImport } from '../imports/types'
 import type { WebArticleImportPreview } from '../api/documents'
 import { useAuthStore } from '../store/authStore'
+import { appMessage, appModal } from '../theme/appFeedback'
 import type { DocumentDetail, DocumentGroup, DocumentSourceType, DocumentSummary, UserReference, VisibilitySettings, WeChatAvailableAccount } from '../types'
 import {
   LayoutCaptureBridge,
@@ -53,6 +56,20 @@ const SOURCE_TAG: Record<DocumentSourceType, { color: string; label: string }> =
   markdown: { color: 'gold', label: 'Markdown 导入' },
   web: { color: 'cyan', label: '链接导入' },
 }
+
+type SourceFilterValue = 'all' | DocumentSourceType
+
+const SOURCE_FILTER_OPTIONS: Array<{ value: SourceFilterValue; label: string }> = [
+  { value: 'all', label: '全部来源' },
+  { value: 'pdf', label: 'PDF' },
+  { value: 'word', label: 'Word' },
+  { value: 'markdown', label: 'Markdown' },
+  { value: 'web', label: '链接' },
+  { value: 'blank', label: '空白' },
+]
+
+const GROUP_NAME_MAX_LENGTH = 64
+const DOCUMENT_TITLE_MAX_LENGTH = 120
 
 const formatUser = (user: UserReference | null) => user?.display_name || user?.username || '未知用户'
 
@@ -74,6 +91,10 @@ type DocumentPaginationState = {
 
 type WorkspaceView = 'grouped' | 'all'
 
+type GroupModalState =
+  | { mode: 'create' }
+  | { mode: 'rename'; group: DocumentGroup }
+
 const firstValidPage = (total: number, pageSize: number, requestedPage: number) =>
   Math.min(requestedPage, Math.max(1, Math.ceil(total / pageSize)))
 
@@ -89,9 +110,44 @@ function replaceDocumentInPage<T extends DocumentSummary>(page: Page<T> | null, 
   }
 }
 
+function renderSourceIcon(sourceType: DocumentSourceType) {
+  if (sourceType === 'pdf') {
+    return (
+      <span className="dashboard-source-icon is-pdf" style={{ fontSize: 20 }}>
+        <FilePdfOutlined />
+      </span>
+    )
+  }
+  if (sourceType === 'word') {
+    return (
+      <span className="dashboard-source-icon is-word" style={{ fontSize: 20 }}>
+        <FileWordOutlined />
+      </span>
+    )
+  }
+  if (sourceType === 'markdown') {
+    return (
+      <span className="dashboard-source-icon is-markdown" style={{ fontSize: 20 }}>
+        <FileTextOutlined />
+      </span>
+    )
+  }
+  if (sourceType === 'web') {
+    return (
+      <span className="dashboard-source-icon is-web" style={{ fontSize: 20 }}>
+        <LinkOutlined />
+      </span>
+    )
+  }
+  return (
+    <span className="dashboard-source-icon is-blank" style={{ fontSize: 20 }}>
+      <FileAddOutlined />
+    </span>
+  )
+}
+
 export default function DashboardPage() {
   const navigate = useNavigate()
-  const [modal, modalContextHolder] = Modal.useModal()
   const currentUserId = useAuthStore((state) => state.user?.id)
   const isAdmin = useAuthStore((state) => state.user?.role === 'admin')
   const [groupOptions, setGroupOptions] = useState<DocumentGroup[]>([])
@@ -101,8 +157,17 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(false)
   const [creating, setCreating] = useState(false)
   const [createBlankOpen, setCreateBlankOpen] = useState(false)
-  const [createBlankTitle, setCreateBlankTitle] = useState('未命名推文')
+  const [createBlankTitle, setCreateBlankTitle] = useState('')
   const [createBlankGroupId, setCreateBlankGroupId] = useState<number | null>(null)
+  const [groupModal, setGroupModal] = useState<GroupModalState | null>(null)
+  const [groupNameInput, setGroupNameInput] = useState('')
+  const [groupNameError, setGroupNameError] = useState('')
+  const [savingGroup, setSavingGroup] = useState(false)
+  const [renameDocTarget, setRenameDocTarget] = useState<DocumentSummary | null>(null)
+  const [renameDocInput, setRenameDocInput] = useState('')
+  const [renameDocError, setRenameDocError] = useState('')
+  const [renamingDoc, setRenamingDoc] = useState(false)
+  const [shareModalDoc, setShareModalDoc] = useState<DocumentSummary | null>(null)
   const [importing, setImporting] = useState(false)
   const [importFile, setImportFile] = useState<File | null>(null)
   const [importReviewOpen, setImportReviewOpen] = useState(false)
@@ -118,6 +183,7 @@ export default function DashboardPage() {
   const [linkImportCaptureError, setLinkImportCaptureError] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
+  const [sourceFilter, setSourceFilter] = useState<SourceFilterValue>('all')
   const [view, setView] = useState<WorkspaceView>('grouped')
   const [groupPagination, setGroupPagination] = useState<DocumentPaginationState>({ page: 1, pageSize: 10 })
   const [allPagination, setAllPagination] = useState<DocumentPaginationState>({ page: 1, pageSize: 20 })
@@ -132,6 +198,7 @@ export default function DashboardPage() {
   const importAbortRef = useRef<AbortController | null>(null)
   const linkImportBridgeRef = useRef<LayoutCaptureBridge<WebArticleImportPreview> | null>(null)
   const linkImportRequestVersionRef = useRef(0)
+  const requestSeqRef = useRef(0)
   const screens = Grid.useBreakpoint()
   const isCompact = !screens.lg
   const hasAiEditingDocument = Boolean(
@@ -167,7 +234,21 @@ export default function DashboardPage() {
       if (linkImportBridgeRef.current === bridge) linkImportBridgeRef.current = null
     }
   }, [linkImportOpen])
+
   const showInitialLoading = loading && !groupedWorkspace && !allDocuments && !searchResults
+
+  const invalidateNonActiveCaches = () => {
+    if (searchQuery) {
+      setGroupedWorkspace(null)
+      setAllDocuments(null)
+    } else if (view === 'all') {
+      setGroupedWorkspace(null)
+      setSearchResults(null)
+    } else {
+      setAllDocuments(null)
+      setSearchResults(null)
+    }
+  }
 
   const loadGroupOptions = async () => {
     setGroupOptions(await documentGroupsApi.list())
@@ -178,12 +259,15 @@ export default function DashboardPage() {
     requestedPageSize = groupPagination.pageSize,
     retainDocumentPages = true,
   ) => {
+    const seq = ++requestSeqRef.current
     setLoading(true)
     try {
       let workspace = await workbenchApi.groups(requestedPage, requestedPageSize, 5)
+      if (seq !== requestSeqRef.current) return
       const resolvedPage = firstValidPage(workspace.groups.total, requestedPageSize, requestedPage)
       if (workspace.groups.total > 0 && resolvedPage !== requestedPage) {
         workspace = await workbenchApi.groups(resolvedPage, requestedPageSize, 5)
+        if (seq !== requestSeqRef.current) return
       }
 
       if (retainDocumentPages) {
@@ -194,10 +278,13 @@ export default function DashboardPage() {
           const page = firstValidPage(documents.total, pagination.pageSize, pagination.page)
           if (documents.total > 0 && page !== pagination.page) {
             documents = await workbenchApi.groupDocuments(item.group.id, page, pagination.pageSize)
-            setDocumentPagination((states) => ({ ...states, [`group:${item.group.id}`]: { page, pageSize: pagination.pageSize } }))
+            if (seq === requestSeqRef.current) {
+              setDocumentPagination((states) => ({ ...states, [`group:${item.group.id}`]: { page, pageSize: pagination.pageSize } }))
+            }
           }
           return { ...item, documents }
         }))
+        if (seq !== requestSeqRef.current) return
         const ungroupedPagination = documentPagination.ungrouped
         let ungrouped = workspace.ungrouped
         if (ungroupedPagination && (ungroupedPagination.page !== 1 || ungroupedPagination.pageSize !== 5)) {
@@ -205,17 +292,21 @@ export default function DashboardPage() {
           const page = firstValidPage(ungrouped.total, ungroupedPagination.pageSize, ungroupedPagination.page)
           if (ungrouped.total > 0 && page !== ungroupedPagination.page) {
             ungrouped = await workbenchApi.ungroupedDocuments(page, ungroupedPagination.pageSize)
-            setDocumentPagination((states) => ({ ...states, ungrouped: { page, pageSize: ungroupedPagination.pageSize } }))
+            if (seq === requestSeqRef.current) {
+              setDocumentPagination((states) => ({ ...states, ungrouped: { page, pageSize: ungroupedPagination.pageSize } }))
+            }
           }
         }
+        if (seq !== requestSeqRef.current) return
         workspace = { ...workspace, groups: { ...workspace.groups, items: groupItems }, ungrouped }
       }
       setGroupedWorkspace(workspace)
       setGroupPagination({ page: workspace.groups.page, pageSize: workspace.groups.page_size })
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '加载推文列表失败')
+      if (seq !== requestSeqRef.current) return
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载推文列表失败')
     } finally {
-      setLoading(false)
+      if (seq === requestSeqRef.current) setLoading(false)
     }
   }
 
@@ -225,12 +316,15 @@ export default function DashboardPage() {
     query: string,
     target: 'all' | 'search',
   ) => {
+    const seq = ++requestSeqRef.current
     setLoading(true)
     try {
       let result = await workbenchApi.documents(requestedPage, requestedPageSize, query)
+      if (seq !== requestSeqRef.current) return
       const resolvedPage = firstValidPage(result.total, requestedPageSize, requestedPage)
       if (result.total > 0 && resolvedPage !== requestedPage) {
         result = await workbenchApi.documents(resolvedPage, requestedPageSize, query)
+        if (seq !== requestSeqRef.current) return
       }
       if (target === 'search') {
         setSearchResults(result)
@@ -240,13 +334,15 @@ export default function DashboardPage() {
         setAllPagination({ page: result.page, pageSize: result.page_size })
       }
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '加载推文列表失败')
+      if (seq !== requestSeqRef.current) return
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载推文列表失败')
     } finally {
-      setLoading(false)
+      if (seq === requestSeqRef.current) setLoading(false)
     }
   }
 
   const load = async () => {
+    invalidateNonActiveCaches()
     try {
       await Promise.all([
         loadGroupOptions(),
@@ -260,7 +356,7 @@ export default function DashboardPage() {
         await loadGroupedWorkspace()
       }
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '加载工作台失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载工作台失败')
     }
   }
 
@@ -273,9 +369,22 @@ export default function DashboardPage() {
     return () => window.clearTimeout(timer)
   }, [search])
 
+  const hasInitializedSearchRef = useRef(false)
+
   useEffect(() => {
-    if (!searchQuery) return
-    void loadFlatDocuments(1, searchPagination.pageSize, searchQuery, 'search')
+    if (!hasInitializedSearchRef.current) {
+      hasInitializedSearchRef.current = true
+      return
+    }
+    if (searchQuery) {
+      void loadFlatDocuments(1, searchPagination.pageSize, searchQuery, 'search')
+      return
+    }
+    if (view === 'all' && !allDocuments) {
+      void loadFlatDocuments(allPagination.page, allPagination.pageSize, '', 'all')
+    } else if (view === 'grouped' && !groupedWorkspace) {
+      void loadGroupedWorkspace()
+    }
   }, [searchQuery])
 
   useEffect(() => {
@@ -332,68 +441,121 @@ export default function DashboardPage() {
     }
   }, [hasAiEditingDocument])
 
-  const handleCreateGroup = () => {
-    let name = ''
-    modal.confirm({
-      title: '新建推文分组',
-      content: <Input autoFocus placeholder="例如：品牌活动" onChange={(event) => (name = event.target.value)} />,
-      onOk: async () => {
-        if (!name.trim()) {
-          message.error('请输入分组名称')
-          return Promise.reject()
-        }
-        await documentGroupsApi.create(name.trim())
-        message.success('分组已创建')
-        await load()
-      },
-    })
+  const openCreateGroupModal = () => {
+    setGroupNameInput('')
+    setGroupNameError('')
+    setGroupModal({ mode: 'create' })
   }
 
-  const handleRenameGroup = (group: DocumentGroup) => {
-    let name = group.name
-    modal.confirm({
-      title: '修改分组名称',
-      content: <Input autoFocus defaultValue={name} onChange={(event) => (name = event.target.value)} />,
-      onOk: async () => {
-        if (!name.trim()) {
-          message.error('请输入分组名称')
-          return Promise.reject()
-        }
-        await documentGroupsApi.update(group.id, name.trim())
-        message.success('分组已更新')
-        await load()
-      },
-    })
+  const openRenameGroupModal = (group: DocumentGroup) => {
+    setGroupNameInput(group.name)
+    setGroupNameError('')
+    setGroupModal({ mode: 'rename', group })
+  }
+
+  const submitGroupModal = async () => {
+    if (!groupModal) return
+    const trimmed = groupNameInput.trim()
+    if (!trimmed) {
+      setGroupNameError('请输入分组名称')
+      return
+    }
+    if (trimmed.length > GROUP_NAME_MAX_LENGTH) {
+      setGroupNameError(`分组名称不能超过 ${GROUP_NAME_MAX_LENGTH} 个字符`)
+      return
+    }
+    setSavingGroup(true)
+    setGroupNameError('')
+    try {
+      if (groupModal.mode === 'create') {
+        await documentGroupsApi.create(trimmed)
+        appMessage.success('分组已创建')
+      } else {
+        await documentGroupsApi.update(groupModal.group.id, trimmed)
+        appMessage.success('分组已更新')
+      }
+      setGroupModal(null)
+      await load()
+    } catch (err) {
+      appMessage.error(err instanceof ApiError ? String(err.detail) : groupModal.mode === 'create' ? '创建分组失败' : '更新分组失败')
+    } finally {
+      setSavingGroup(false)
+    }
   }
 
   const handleDeleteGroup = (group: DocumentGroup) => {
-    modal.confirm({
+    appModal.confirm({
       title: `删除分组「${group.name}」？`,
       content: '该分组内的推文会移动到“未分组”，推文本身不会被删除。',
       okButtonProps: { danger: true },
       onOk: async () => {
-        await documentGroupsApi.remove(group.id)
-        message.success('分组已删除')
-        await load()
+        try {
+          await documentGroupsApi.remove(group.id)
+          appMessage.success('分组已删除')
+          await load()
+        } catch (err) {
+          appMessage.error(err instanceof ApiError ? String(err.detail) : '删除分组失败')
+        }
       },
     })
   }
 
+  const openRenameDocumentModal = (doc: DocumentSummary) => {
+    setRenameDocTarget(doc)
+    setRenameDocInput(doc.title)
+    setRenameDocError('')
+  }
+
+  const submitRenameDocument = async () => {
+    if (!renameDocTarget) return
+    const trimmed = renameDocInput.trim()
+    if (!trimmed) {
+      setRenameDocError('请输入推文标题')
+      return
+    }
+    if (trimmed.length > DOCUMENT_TITLE_MAX_LENGTH) {
+      setRenameDocError(`推文标题不能超过 ${DOCUMENT_TITLE_MAX_LENGTH} 个字符`)
+      return
+    }
+    if (trimmed === renameDocTarget.title) {
+      setRenameDocTarget(null)
+      return
+    }
+    setRenamingDoc(true)
+    setRenameDocError('')
+    try {
+      await documentsApi.update(renameDocTarget.id, { title: trimmed })
+      setRenameDocTarget(null)
+      appMessage.success('推文标题已更新')
+      await load()
+    } catch (err) {
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '重命名失败')
+    } finally {
+      setRenamingDoc(false)
+    }
+  }
+
   const handleCreateBlank = (defaultGroupId: number | null = null) => {
-    setCreateBlankTitle('未命名推文')
+    setCreateBlankTitle('')
     setCreateBlankGroupId(defaultGroupId)
     setCreateBlankOpen(true)
   }
 
   const submitCreateBlank = async () => {
+    const trimmed = createBlankTitle.trim()
+    if (trimmed.length > DOCUMENT_TITLE_MAX_LENGTH) {
+      appMessage.error(`推文标题不能超过 ${DOCUMENT_TITLE_MAX_LENGTH} 个字符`)
+      return
+    }
     setCreating(true)
     try {
-      const doc = await documentsApi.create(createBlankTitle.trim() || '未命名推文', createBlankGroupId)
+      const doc = await documentsApi.create(trimmed || '未命名推文', createBlankGroupId)
+      invalidateNonActiveCaches()
       setCreateBlankOpen(false)
-      message.success('已创建')
+      appMessage.success('已创建')
       navigate(`/editor/${doc.id}`)
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '创建失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '创建失败')
     } finally {
       setCreating(false)
     }
@@ -410,7 +572,7 @@ export default function DashboardPage() {
 
     const ext = file.name.split('.').pop()?.toLowerCase()
     if (ext !== 'pdf' && ext !== 'docx' && ext !== 'md') {
-      message.error('仅支持上传 PDF、Word(.docx) 或 Markdown(.md) 文件')
+      appMessage.error('仅支持上传 PDF、Word(.docx) 或 Markdown(.md) 文件')
       return
     }
 
@@ -429,7 +591,8 @@ export default function DashboardPage() {
     setImportProgress({ phase: 'parsing', percent: 0, detail: '正在准备上传…' })
     try {
       const doc = await importDocumentDirectly(importFile, setImportProgress, controller.signal, preparedImport ?? undefined)
-      message.success('导入成功，可在列表中移动到所需分组')
+      invalidateNonActiveCaches()
+      appMessage.success('导入成功，可在列表中移动到所需分组')
       setImportReviewOpen(false)
       setImportFile(null)
       navigate(`/editor/${doc.id}`)
@@ -438,7 +601,7 @@ export default function DashboardPage() {
         const detail = err instanceof ApiError ? String(err.detail) : err instanceof Error ? err.message : '导入失败'
         const visibleError = `导入未完成：${detail || '浏览器未返回具体错误，请刷新后重试'}`
         setImportError(visibleError)
-        message.error(visibleError)
+        appMessage.error(visibleError)
       }
     } finally {
       importAbortRef.current = null
@@ -527,9 +690,10 @@ export default function DashboardPage() {
     setLinkImportError('')
     try {
       const doc = await documentsApi.completeWebArticleImport(linkImportPreview.id)
+      invalidateNonActiveCaches()
       setLinkImportOpen(false)
       setLinkImportPreview(null)
-      message.success('文章已导入，可继续编辑')
+      appMessage.success('文章已导入，可继续编辑')
       navigate(`/editor/${doc.id}`)
     } catch (err) {
       const detail = err instanceof ApiError ? String(err.detail) : err instanceof Error ? err.message : '文章导入失败'
@@ -545,17 +709,17 @@ export default function DashboardPage() {
   }
 
   const handleDelete = (doc: DocumentSummary) => {
-    modal.confirm({
+    appModal.confirm({
       title: `确认删除「${doc.title}」？`,
       content: '删除后无法恢复。',
       okButtonProps: { danger: true },
       onOk: async () => {
         try {
           await documentsApi.remove(doc.id)
-          message.success('已删除')
+          appMessage.success('已删除')
           await load()
         } catch (err) {
-          message.error(err instanceof ApiError ? String(err.detail) : '删除失败')
+          appMessage.error(err instanceof ApiError ? String(err.detail) : '删除失败')
         }
       },
     })
@@ -565,10 +729,10 @@ export default function DashboardPage() {
     if (doc.group_id === groupId) return
     try {
       await documentsApi.update(doc.id, { group_id: groupId })
-      message.success(groupId === null ? '已移至未分组' : '已移动到分组')
+      appMessage.success(groupId === null ? '已移至未分组' : '已移动到分组')
       await load()
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '移动分组失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '移动分组失败')
     }
   }
 
@@ -580,17 +744,17 @@ export default function DashboardPage() {
       } else {
         await documentGroupsApi.update(visibilityTarget.resource.id, settings)
       }
-      message.success('可见权限已保存')
+      appMessage.success('可见权限已保存')
       await load()
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '保存可见权限失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '保存可见权限失败')
       throw err
     }
   }
 
   const handleOpenWeChatDraft = async (doc: DocumentSummary) => {
     if (doc.is_ai_editing) {
-      message.warning('当前推文正在由 AI 编辑，完成或停止后才能同步公众号草稿')
+      appMessage.warning('当前推文正在由 AI 编辑，完成或停止后才能同步公众号草稿')
       return
     }
     setLoadingWeChatDocumentId(doc.id)
@@ -600,13 +764,13 @@ export default function DashboardPage() {
         wechatAccountsApi.available(),
       ])
       if (detail.is_ai_editing) {
-        message.warning('当前推文正在由 AI 编辑，完成或停止后才能同步公众号草稿')
+        appMessage.warning('当前推文正在由 AI 编辑，完成或停止后才能同步公众号草稿')
         return
       }
       setWechatAccounts(availableAccounts)
       setWechatDraftTarget({ document: detail, accounts: availableAccounts })
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '加载公众号草稿信息失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载公众号草稿信息失败')
     } finally {
       setLoadingWeChatDocumentId(null)
     }
@@ -638,12 +802,15 @@ export default function DashboardPage() {
   }
 
   const loadGroupedDocumentPage = async (groupId: number, requestedPage: number, requestedPageSize: number) => {
+    const seq = ++requestSeqRef.current
     setLoading(true)
     try {
       let documents = await workbenchApi.groupDocuments(groupId, requestedPage, requestedPageSize)
+      if (seq !== requestSeqRef.current) return
       const page = firstValidPage(documents.total, requestedPageSize, requestedPage)
       if (documents.total > 0 && page !== requestedPage) {
         documents = await workbenchApi.groupDocuments(groupId, page, requestedPageSize)
+        if (seq !== requestSeqRef.current) return
       }
       setDocumentPagination((states) => ({ ...states, [`group:${groupId}`]: { page: documents.page, pageSize: documents.page_size } }))
       setGroupedWorkspace((workspace) => workspace && ({
@@ -654,27 +821,37 @@ export default function DashboardPage() {
         },
       }))
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '加载分组推文失败')
+      if (seq !== requestSeqRef.current) return
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载分组推文失败')
     } finally {
-      setLoading(false)
+      if (seq === requestSeqRef.current) setLoading(false)
     }
   }
 
   const loadUngroupedDocumentPage = async (requestedPage: number, requestedPageSize: number) => {
+    const seq = ++requestSeqRef.current
     setLoading(true)
     try {
       let documents = await workbenchApi.ungroupedDocuments(requestedPage, requestedPageSize)
+      if (seq !== requestSeqRef.current) return
       const page = firstValidPage(documents.total, requestedPageSize, requestedPage)
       if (documents.total > 0 && page !== requestedPage) {
         documents = await workbenchApi.ungroupedDocuments(page, requestedPageSize)
+        if (seq !== requestSeqRef.current) return
       }
       setDocumentPagination((states) => ({ ...states, ungrouped: { page: documents.page, pageSize: documents.page_size } }))
       setGroupedWorkspace((workspace) => workspace && ({ ...workspace, ungrouped: documents }))
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '加载未分组推文失败')
+      if (seq !== requestSeqRef.current) return
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载未分组推文失败')
     } finally {
-      setLoading(false)
+      if (seq === requestSeqRef.current) setLoading(false)
     }
+  }
+
+  const clearSearch = () => {
+    setSearch('')
+    setSearchQuery('')
   }
 
   const renderDocuments = (
@@ -685,206 +862,216 @@ export default function DashboardPage() {
   ) => {
     if (pageData.total === 0) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="此分组暂无推文" />
 
+    const visibleItems = sourceFilter === 'all'
+      ? pageData.items
+      : pageData.items.filter((doc) => doc.source_type === sourceFilter)
+
+    if (visibleItems.length === 0) {
+      return (
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前页没有该来源类型的推文">
+          <Button size="small" onClick={() => setSourceFilter('all')}>重置来源筛选</Button>
+        </Empty>
+      )
+    }
+
     const renderDocument = (doc: DocumentSummary) => {
-          const tag = SOURCE_TAG[doc.source_type]
-          const icon =
-            doc.source_type === 'pdf' ? (
-              <FilePdfOutlined style={{ fontSize: 20, color: '#cf1322' }} />
-            ) : doc.source_type === 'word' ? (
-              <FileWordOutlined style={{ fontSize: 20, color: '#1d39c4' }} />
-            ) : doc.source_type === 'markdown' ? (
-              <FileTextOutlined style={{ fontSize: 20, color: '#ad6800' }} />
-            ) : doc.source_type === 'web' ? (
-              <LinkOutlined style={{ fontSize: 20, color: '#08979c' }} />
-            ) : (
-              <FileAddOutlined style={{ fontSize: 20 }} />
-            )
-          const groupMenu: MenuProps['items'] = [
-            { key: 'ungrouped', label: '移至未分组', disabled: doc.group_id === null },
-            ...groupOptions.map((group) => ({ key: String(group.id), label: group.name, disabled: doc.group_id === group.id })),
-          ]
-          const compactMoveMenu: MenuProps['items'] = [
-            { key: 'move-ungrouped', label: '移至未分组', disabled: doc.group_id === null },
-            ...groupOptions.map((group) => ({ key: `move-${group.id}`, label: group.name, disabled: doc.group_id === group.id })),
-          ]
-          const canConfigureDocumentVisibility = isAdmin || doc.created_by?.id === currentUserId
-          const canOpenWeChatDraft = isAdmin || wechatAccounts.length > 0
-          const wechatActionTooltip = doc.is_ai_editing
-            ? '当前推文正在由 AI 编辑，完成或停止后才能同步公众号草稿'
-            : wechatAccounts.length
-              ? '处理封面并推送公众号草稿'
-              : '请先在后台配置并启用公众号账号'
-          const wechatAction = (
-            <Tooltip key="wechat" title={wechatActionTooltip}>
-              <span>
-                <Button
-                  aria-label={`处理推文 ${doc.title} 的公众号封面与草稿`}
-                  className="dashboard-document-action"
-                  type="text"
-                  icon={<SendOutlined />}
-                  loading={loadingWeChatDocumentId === doc.id}
-                  disabled={doc.is_ai_editing || wechatAccounts.length === 0}
-                  onClick={() => void handleOpenWeChatDraft(doc)}
-                />
-              </span>
-            </Tooltip>
-          )
-          const documentAvatar = doc.wechat_cover_url ? (
-            <Tooltip title={doc.is_ai_editing ? 'AI 编辑完成后才能处理公众号封面和草稿' : '查看或编辑公众号封面'}>
-              <span>
-                <Button
-                  aria-label={`查看或编辑推文 ${doc.title} 的公众号封面`}
-                  className="dashboard-wechat-cover"
-                  type="text"
-                  disabled={doc.is_ai_editing || !canOpenWeChatDraft || wechatAccounts.length === 0}
-                  onClick={() => void handleOpenWeChatDraft(doc)}
-                >
-                  <img src={doc.wechat_cover_url} alt={`${doc.title} 封面`} />
+      const tag = SOURCE_TAG[doc.source_type]
+      const icon = renderSourceIcon(doc.source_type)
+      const groupMenu: MenuProps['items'] = [
+        { key: 'ungrouped', label: '移至未分组', disabled: doc.group_id === null },
+        ...groupOptions.map((group) => ({ key: String(group.id), label: group.name, disabled: doc.group_id === group.id })),
+      ]
+      const compactMoveMenu: MenuProps['items'] = [
+        { key: 'move-ungrouped', label: '移至未分组', disabled: doc.group_id === null },
+        ...groupOptions.map((group) => ({ key: `move-${group.id}`, label: group.name, disabled: doc.group_id === group.id })),
+      ]
+      const canConfigureDocumentVisibility = isAdmin || doc.created_by?.id === currentUserId
+      const canOpenWeChatDraft = isAdmin || wechatAccounts.length > 0
+      const wechatActionTooltip = doc.is_ai_editing
+        ? '当前推文正在由 AI 编辑，完成或停止后才能同步公众号草稿'
+        : wechatAccounts.length
+          ? '处理封面并推送公众号草稿'
+          : '请先在后台配置并启用公众号账号'
+      const wechatAction = (
+        <Tooltip key="wechat" title={wechatActionTooltip}>
+          <span>
+            <Button
+              aria-label={`处理推文 ${doc.title} 的公众号封面与草稿`}
+              className="dashboard-document-action"
+              type="text"
+              icon={<SendOutlined />}
+              loading={loadingWeChatDocumentId === doc.id}
+              disabled={doc.is_ai_editing || wechatAccounts.length === 0}
+              onClick={() => void handleOpenWeChatDraft(doc)}
+            />
+          </span>
+        </Tooltip>
+      )
+      const documentAvatar = doc.wechat_cover_url ? (
+        <Tooltip title={doc.is_ai_editing ? 'AI 编辑完成后才能处理公众号封面和草稿' : '查看或编辑公众号封面'}>
+          <span>
+            <Button
+              aria-label={`查看或编辑推文 ${doc.title} 的公众号封面`}
+              className="dashboard-wechat-cover"
+              type="text"
+              disabled={doc.is_ai_editing || !canOpenWeChatDraft || wechatAccounts.length === 0}
+              onClick={() => void handleOpenWeChatDraft(doc)}
+            >
+              <img src={doc.wechat_cover_url} alt={`${doc.title} 封面`} />
+            </Button>
+          </span>
+        </Tooltip>
+      ) : (
+        <span className="dashboard-document-avatar">{icon}</span>
+      )
+      const compactMenu: MenuProps['items'] = [
+        { key: 'open', label: '打开推文', icon: <EditOutlined /> },
+        { key: 'rename', label: '重命名', icon: <EditOutlined /> },
+        { key: 'share', label: '公开分享', icon: <ShareAltOutlined /> },
+        ...(canOpenWeChatDraft ? [{ key: 'wechat', label: doc.is_ai_editing ? '公众号草稿（AI 编辑中）' : '公众号草稿', icon: <SendOutlined />, disabled: doc.is_ai_editing }] : []),
+        ...(canConfigureDocumentVisibility ? [
+          { key: 'visibility', label: '可见权限', icon: <SafetyCertificateOutlined /> },
+        ] : []),
+        {
+          key: 'move',
+          label: '移动到分组',
+          icon: <FolderOpenOutlined />,
+          children: compactMoveMenu,
+        },
+        { type: 'divider' as const },
+        { key: 'delete', label: '删除推文', icon: <DeleteOutlined />, danger: true },
+      ]
+      const desktopMenu: MenuProps['items'] = [
+        { key: 'rename', label: '重命名', icon: <EditOutlined /> },
+        { key: 'share', label: '公开分享', icon: <ShareAltOutlined /> },
+        { key: 'move', label: '移动到分组', icon: <FolderOpenOutlined />, children: groupMenu },
+        ...(canConfigureDocumentVisibility ? [{ key: 'visibility', label: '可见权限', icon: <SafetyCertificateOutlined /> }] : []),
+        { type: 'divider' as const },
+        { key: 'delete', label: '删除推文', icon: <DeleteOutlined />, danger: true },
+      ]
+      const handleDesktopMenuAction: MenuProps['onClick'] = ({ key }) => {
+        const action = String(key)
+        if (action === 'rename') openRenameDocumentModal(doc)
+        else if (action === 'share') setShareModalDoc(doc)
+        else if (action === 'visibility') setVisibilityTarget({ type: 'document', resource: doc })
+        else if (action === 'delete') handleDelete(doc)
+        else handleMoveToGroup(doc, action === 'ungrouped' ? null : Number(action))
+      }
+      const handleCompactAction: MenuProps['onClick'] = ({ key }) => {
+        const action = String(key)
+        if (action === 'open') navigate(`/editor/${doc.id}`)
+        else if (action === 'rename') openRenameDocumentModal(doc)
+        else if (action === 'share') setShareModalDoc(doc)
+        else if (action === 'wechat') void handleOpenWeChatDraft(doc)
+        else if (action === 'visibility') setVisibilityTarget({ type: 'document', resource: doc })
+        else if (action === 'delete') handleDelete(doc)
+        else if (action.startsWith('move-')) {
+          const target = action.slice('move-'.length)
+          handleMoveToGroup(doc, target === 'ungrouped' ? null : Number(target))
+        }
+      }
+      const compactAction = (
+        <Dropdown menu={{ items: compactMenu, onClick: handleCompactAction }} trigger={['click']}>
+          <Button aria-label={`操作推文 ${doc.title}`} type="text" icon={<MoreOutlined />} />
+        </Dropdown>
+      )
+
+      if (isCompact) {
+        return (
+          <article className="dashboard-document-card" key={doc.id}>
+            <div className="dashboard-document-card-heading">
+              {documentAvatar}
+              <div className="dashboard-document-card-title">
+                <Button type="link" onClick={() => navigate(`/editor/${doc.id}`)}>{doc.title}</Button>
+                <div className="dashboard-document-card-tags">
+                  <Tag color={tag.color}>{tag.label}</Tag>
+                  {showGroupName && <Tag>{(doc as WorkbenchDocument).group_name || '未分组'}</Tag>}
+                  {doc.is_ai_editing && <Tag color="processing">AI 编辑中</Tag>}
+                  {doc.visibility_mode === 'restricted' && <Tag color="gold" icon={<LockOutlined />}>受限可见</Tag>}
+                </div>
+              </div>
+              <Space className="dashboard-document-card-actions" size={0}>
+                {canOpenWeChatDraft && wechatAction}
+                {compactAction}
+              </Space>
+            </div>
+            <div className="dashboard-document-card-meta">
+              <span>创建人：{formatUser(doc.created_by)}</span>
+              <span>最后修改：{formatUser(doc.last_modified_by)} · {formatDate(doc.updated_at)}</span>
+            </div>
+          </article>
+        )
+      }
+
+      return (
+        <List.Item className="dashboard-document-item">
+          <List.Item.Meta
+            avatar={documentAvatar}
+            title={
+              <Space className="dashboard-document-title" size={[8, 4]} wrap>
+                <Button type="link" style={{ padding: 0 }} onClick={() => navigate(`/editor/${doc.id}`)}>
+                  {doc.title}
                 </Button>
-              </span>
-            </Tooltip>
-          ) : (
-            <span className="dashboard-document-avatar">{icon}</span>
-          )
-          const compactMenu: MenuProps['items'] = [
-            { key: 'open', label: '打开推文' },
-            ...(canOpenWeChatDraft ? [{ key: 'wechat', label: doc.is_ai_editing ? '公众号草稿（AI 编辑中）' : '公众号草稿', icon: <SendOutlined />, disabled: doc.is_ai_editing }] : []),
-            ...(canConfigureDocumentVisibility ? [
-              { key: 'visibility', label: '可见权限' },
-            ] : []),
-            {
-              key: 'move',
-              label: '移动到分组',
-              children: compactMoveMenu,
-            },
-            { type: 'divider' as const },
-            { key: 'delete', label: '删除推文', danger: true },
-          ]
-          const desktopMenu: MenuProps['items'] = [
-            { key: 'move', label: '移动到分组', icon: <FolderOpenOutlined />, children: groupMenu },
-            ...(canConfigureDocumentVisibility ? [{ key: 'visibility', label: '可见权限', icon: <SafetyCertificateOutlined /> }] : []),
-            { type: 'divider' as const },
-            { key: 'delete', label: '删除推文', icon: <DeleteOutlined />, danger: true },
-          ]
-          const handleDesktopMenuAction: MenuProps['onClick'] = ({ key }) => {
-            const action = String(key)
-            if (action === 'visibility') setVisibilityTarget({ type: 'document', resource: doc })
-            else if (action === 'delete') handleDelete(doc)
-            else handleMoveToGroup(doc, action === 'ungrouped' ? null : Number(action))
-          }
-          const handleCompactAction: MenuProps['onClick'] = ({ key }) => {
-            const action = String(key)
-            if (action === 'open') navigate(`/editor/${doc.id}`)
-            else if (action === 'wechat') void handleOpenWeChatDraft(doc)
-            else if (action === 'visibility') setVisibilityTarget({ type: 'document', resource: doc })
-            else if (action === 'delete') handleDelete(doc)
-            else if (action.startsWith('move-')) {
-              const target = action.slice('move-'.length)
-              handleMoveToGroup(doc, target === 'ungrouped' ? null : Number(target))
-            }
-          }
-          const compactAction = (
-            <Dropdown menu={{ items: compactMenu, onClick: handleCompactAction }} trigger={['click']}>
-              <Button aria-label={`操作推文 ${doc.title}`} type="text" icon={<MoreOutlined />} />
-            </Dropdown>
-          )
-
-          if (isCompact) {
-            return (
-              <article className="dashboard-document-card" key={doc.id}>
-                <div className="dashboard-document-card-heading">
-                  {documentAvatar}
-                  <div className="dashboard-document-card-title">
-                    <Button type="link" onClick={() => navigate(`/editor/${doc.id}`)}>{doc.title}</Button>
-                    <div className="dashboard-document-card-tags">
-                      <Tag color={tag.color}>{tag.label}</Tag>
-                      {showGroupName && <Tag>{(doc as WorkbenchDocument).group_name || '未分组'}</Tag>}
-                      {doc.is_ai_editing && <Tag color="processing">AI 编辑中</Tag>}
-                      {doc.visibility_mode === 'restricted' && <Tag color="gold" icon={<LockOutlined />}>受限可见</Tag>}
-                    </div>
-                  </div>
-                  <Space className="dashboard-document-card-actions" size={0}>
-                    {canOpenWeChatDraft && wechatAction}
-                    {compactAction}
-                  </Space>
-                </div>
-                <div className="dashboard-document-card-meta">
-                  <span>创建人：{formatUser(doc.created_by)}</span>
-                  <span>最后修改：{formatUser(doc.last_modified_by)} · {formatDate(doc.updated_at)}</span>
-                </div>
-              </article>
-            )
-          }
-
-          return (
-            <List.Item className="dashboard-document-item">
-              <List.Item.Meta
-                avatar={documentAvatar}
-                title={
-                  <Space className="dashboard-document-title" size={[8, 4]} wrap>
-                    <Button type="link" style={{ padding: 0 }} onClick={() => navigate(`/editor/${doc.id}`)}>
-                      {doc.title}
-                    </Button>
-                    <Tag color={tag.color}>{tag.label}</Tag>
-                    {showGroupName && <Tag>{(doc as WorkbenchDocument).group_name || '未分组'}</Tag>}
-                    {doc.is_ai_editing && <Tag color="processing">AI 编辑中</Tag>}
-                    {doc.visibility_mode === 'restricted' && (
-                      <Tooltip title="仅指定用户或用户组可见">
-                        <Tag color="gold" icon={<LockOutlined />}>受限可见</Tag>
-                      </Tooltip>
-                    )}
-                  </Space>
-                }
-                description={
-                  <Space size={[12, 4]} wrap>
-                    <Text type="secondary">创建人：{formatUser(doc.created_by)}</Text>
-                    <Text type="secondary">
-                      最后修改：{formatUser(doc.last_modified_by)} · {formatDate(doc.updated_at)}
-                    </Text>
-                  </Space>
-                }
-              />
-              <div className="dashboard-document-item-actions">
-                <Tooltip title="打开推文">
-                  <Button
-                    aria-label={`打开推文 ${doc.title}`}
-                    type="link"
-                    icon={<EditOutlined />}
-                    onClick={() => navigate(`/editor/${doc.id}`)}
-                  >
-                    编辑
-                  </Button>
-                </Tooltip>
-                {canOpenWeChatDraft && (
-                  <Tooltip title={wechatActionTooltip}>
-                    <span>
-                      <Button
-                        aria-label={`同步推文 ${doc.title} 到公众号草稿`}
-                        type="text"
-                        icon={<SendOutlined />}
-                        loading={loadingWeChatDocumentId === doc.id}
-                        disabled={doc.is_ai_editing || wechatAccounts.length === 0}
-                        onClick={() => void handleOpenWeChatDraft(doc)}
-                      >
-                        同步
-                      </Button>
-                    </span>
+                <Tag color={tag.color}>{tag.label}</Tag>
+                {showGroupName && <Tag>{(doc as WorkbenchDocument).group_name || '未分组'}</Tag>}
+                {doc.is_ai_editing && <Tag color="processing">AI 编辑中</Tag>}
+                {doc.visibility_mode === 'restricted' && (
+                  <Tooltip title="仅指定用户或用户组可见">
+                    <Tag color="gold" icon={<LockOutlined />}>受限可见</Tag>
                   </Tooltip>
                 )}
-                <Dropdown menu={{ items: desktopMenu, onClick: handleDesktopMenuAction }} trigger={['click']}>
-                  <Tooltip title="更多操作">
-                    <Button aria-label={`更多推文 ${doc.title} 操作`} type="text" icon={<MoreOutlined />} />
-                  </Tooltip>
-                </Dropdown>
-              </div>
-            </List.Item>
-          )
+              </Space>
+            }
+            description={
+              <Space size={[12, 4]} wrap>
+                <Text type="secondary">创建人：{formatUser(doc.created_by)}</Text>
+                <Text type="secondary">
+                  最后修改：{formatUser(doc.last_modified_by)} · {formatDate(doc.updated_at)}
+                </Text>
+              </Space>
+            }
+          />
+          <div className="dashboard-document-item-actions">
+            <Tooltip title="打开推文">
+              <Button
+                aria-label={`打开推文 ${doc.title}`}
+                type="link"
+                icon={<EditOutlined />}
+                onClick={() => navigate(`/editor/${doc.id}`)}
+              >
+                编辑
+              </Button>
+            </Tooltip>
+            {canOpenWeChatDraft && (
+              <Tooltip title={wechatActionTooltip}>
+                <span>
+                  <Button
+                    aria-label={`同步推文 ${doc.title} 到公众号草稿`}
+                    type="text"
+                    icon={<SendOutlined />}
+                    loading={loadingWeChatDocumentId === doc.id}
+                    disabled={doc.is_ai_editing || wechatAccounts.length === 0}
+                    onClick={() => void handleOpenWeChatDraft(doc)}
+                  >
+                    同步
+                  </Button>
+                </span>
+              </Tooltip>
+            )}
+            <Dropdown menu={{ items: desktopMenu, onClick: handleDesktopMenuAction }} trigger={['click']}>
+              <Tooltip title="更多操作">
+                <Button aria-label={`更多推文 ${doc.title} 操作`} type="text" icon={<MoreOutlined />} />
+              </Tooltip>
+            </Dropdown>
+          </div>
+        </List.Item>
+      )
     }
 
     if (isCompact) {
       return (
         <>
-          <div className="dashboard-document-card-list">{pageData.items.map(renderDocument)}</div>
+          <div className="dashboard-document-card-list">{visibleItems.map(renderDocument)}</div>
           {pageData.total > pageData.page_size && (
             <div className="dashboard-group-pagination">
               <Pagination
@@ -905,7 +1092,7 @@ export default function DashboardPage() {
 
     return (
       <>
-        <List itemLayout="horizontal" dataSource={pageData.items} renderItem={renderDocument} />
+        <List itemLayout="horizontal" dataSource={visibleItems} renderItem={renderDocument} />
         {pageData.total > pageData.page_size && (
           <div className="dashboard-group-pagination">
             <Pagination
@@ -927,10 +1114,25 @@ export default function DashboardPage() {
     setCollapsedGroups((groups) => ({ ...groups, [groupKey]: !groups[groupKey] }))
   }
 
-  const handleGroupHeadingKeyDown = (event: React.KeyboardEvent<HTMLElement>, groupKey: string) => {
-    if (event.key !== 'Enter' && event.key !== ' ') return
-    event.preventDefault()
-    toggleGroup(groupKey)
+  const visibleGroupKeys = useMemo(() => {
+    if (!groupedWorkspace) return []
+    const keys = groupedWorkspace.groups.items.map((item) => `group:${item.group.id}`)
+    if (groupedWorkspace.ungrouped.total > 0) keys.push('ungrouped')
+    return keys
+  }, [groupedWorkspace])
+
+  const allGroupsCollapsed = visibleGroupKeys.length > 0
+    && visibleGroupKeys.every((key) => Boolean(collapsedGroups[key]))
+
+  const handleToggleAllGroups = () => {
+    const nextCollapsed = !allGroupsCollapsed
+    setCollapsedGroups((prev) => {
+      const next = { ...prev }
+      visibleGroupKeys.forEach((key) => {
+        next[key] = nextCollapsed
+      })
+      return next
+    })
   }
 
   const renderGroup = (item: WorkbenchGroupedPage['groups']['items'][number]) => {
@@ -946,47 +1148,36 @@ export default function DashboardPage() {
 
     return (
       <section className={`dashboard-group${collapsed ? ' is-collapsed' : ''}`} key={group.id}>
-        <div
-          className="dashboard-group-heading"
-          role="button"
-          tabIndex={0}
-          aria-label={`${collapsed ? '展开' : '收起'}分组 ${group.name}`}
-          aria-expanded={!collapsed}
-          onClick={() => toggleGroup(groupKey)}
-          onKeyDown={(event) => handleGroupHeadingKeyDown(event, groupKey)}
-        >
-          <div className="dashboard-group-title">
-            <Tooltip title={collapsed ? '展开分组' : '收起分组'}>
-              <Button
-                aria-label={`${collapsed ? '展开' : '收起'}分组 ${group.name}`}
-                aria-expanded={!collapsed}
-                className={`dashboard-group-toggle${collapsed ? ' is-collapsed' : ''}`}
-                type="text"
-                icon={<DownOutlined className="dashboard-group-toggle-icon" />}
-                onClick={(event) => {
-                  event.stopPropagation()
-                  toggleGroup(groupKey)
-                }}
-                onKeyDown={(event) => event.stopPropagation()}
-              />
-            </Tooltip>
-            <span className="dashboard-group-icon"><FolderOpenOutlined /></span>
-            <div>
+        <div className="dashboard-group-heading">
+          <button
+            type="button"
+            className="dashboard-group-heading-btn"
+            aria-label={`${collapsed ? '展开' : '收起'}分组 ${group.name}`}
+            aria-expanded={!collapsed}
+            onClick={() => toggleGroup(groupKey)}
+          >
+            <span
+              className={`dashboard-group-toggle${collapsed ? ' is-collapsed' : ''}`}
+              aria-hidden="true"
+              style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, flex: '0 0 auto', color: 'var(--app-text-secondary)' }}
+            >
+              <DownOutlined className="dashboard-group-toggle-icon" />
+            </span>
+            <span className="dashboard-group-icon" aria-hidden="true"><FolderOpenOutlined /></span>
+            <div style={{ minWidth: 0 }}>
               <div className="dashboard-group-name">
                 <Text strong>{group.name}</Text>
                 <Tag bordered={false} className="dashboard-group-count">{item.document_total} 篇</Tag>
                 {group.visibility_mode === 'restricted' && (
-                  <Tooltip title="仅指定用户或用户组可见">
-                    <Tag color="gold" icon={<LockOutlined />}>受限可见</Tag>
-                  </Tooltip>
+                  <Tag color="gold" icon={<LockOutlined />}>受限可见</Tag>
                 )}
               </div>
               <div className="dashboard-group-meta">
                 <span>最后修改：{formatUser(group.last_modified_by)} · {formatDate(group.updated_at)}</span>
               </div>
             </div>
-          </div>
-          <Space className="dashboard-group-actions" size={2} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
+          </button>
+          <Space className="dashboard-group-actions" size={2}>
             <Tooltip title={`在「${group.name}」中新建推文`}>
               <Button aria-label={`在分组 ${group.name} 中新建推文`} type="text" icon={<FileAddOutlined />} onClick={() => handleCreateBlank(group.id)}>
                 <span className="dashboard-group-create-label">新建推文</span>
@@ -994,11 +1185,12 @@ export default function DashboardPage() {
             </Tooltip>
             {groupMenu.length > 0 && (
               <Dropdown
+                trigger={['click']}
                 menu={{
                   items: groupMenu,
                   onClick: ({ key }) => {
                     if (key === 'visibility') setVisibilityTarget({ type: 'group', resource: group })
-                    else if (key === 'rename') handleRenameGroup(group)
+                    else if (key === 'rename') openRenameGroupModal(group)
                     else handleDeleteGroup(group)
                   },
                 }}
@@ -1043,9 +1235,33 @@ export default function DashboardPage() {
     }, true)
   }
 
+  const toolbarFilters = (
+    <div className="dashboard-toolbar-filters">
+      <Select<SourceFilterValue>
+        size="small"
+        aria-label="按来源类型筛选"
+        value={sourceFilter}
+        options={SOURCE_FILTER_OPTIONS}
+        style={{ width: 120 }}
+        onChange={setSourceFilter}
+      />
+      {view === 'grouped' && visibleGroupKeys.length > 0 && (
+        <Button size="small" onClick={handleToggleAllGroups}>
+          {allGroupsCollapsed ? '全部展开' : '全部收起'}
+        </Button>
+      )}
+    </div>
+  )
+
   return (
     <div className="dashboard-page">
-      {modalContextHolder}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".pdf,.docx,.md,text/markdown,text/plain"
+        style={{ display: 'none' }}
+        onChange={handleFileSelected}
+      />
       <div className="dashboard-page-header">
         <Title level={4} style={{ margin: 0 }}>
           推文工作台
@@ -1063,7 +1279,7 @@ export default function DashboardPage() {
           className="dashboard-search"
         />
         <Space className="dashboard-actions" wrap>
-          <Button icon={<FolderAddOutlined />} onClick={handleCreateGroup}>
+          <Button icon={<FolderAddOutlined />} onClick={openCreateGroupModal}>
             新建分组
           </Button>
           <Button icon={<FileAddOutlined />} loading={creating} onClick={() => handleCreateBlank()}>
@@ -1075,111 +1291,118 @@ export default function DashboardPage() {
           <Button icon={<LinkOutlined />} loading={linkImportLoading || linkImporting} onClick={() => setLinkImportOpen(true)}>
             导入文章链接
           </Button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".pdf,.docx,.md,text/markdown,text/plain"
-            style={{ display: 'none' }}
-            onChange={handleFileSelected}
-          />
         </Space>
       </div>
 
       <Card className="dashboard-workspace-card" loading={showInitialLoading}>
-        {searchQuery ? (
-          <section className="dashboard-flat-results" aria-label="搜索结果">
-            <Text strong>搜索结果</Text>
-            {renderFlatDocuments(searchResults, 'search')}
-          </section>
-        ) : (
-          <>
-            <Tabs
-              activeKey={view}
-              onChange={handleViewChange}
-              className="dashboard-view-tabs"
-              items={[
-                { key: 'grouped', label: '分组浏览' },
-                { key: 'all', label: '全部推文' },
-              ]}
-            />
-            {view === 'all' ? renderFlatDocuments(allDocuments, 'all') : (
-              !groupedWorkspace ? null : groupedWorkspace.groups.total === 0 && groupedWorkspace.ungrouped.total === 0 ? (
-                <Empty description="还没有任何推文，点击右上角新建、导入或创建分组" />
-              ) : (
-                <>
-                  {groupedWorkspace.groups.items.map(renderGroup)}
-                  {groupedWorkspace.ungrouped.total > 0 && (
-                    <section className={`dashboard-group dashboard-ungrouped${collapsedGroups.ungrouped ? ' is-collapsed' : ''}`}>
-                      <div
-                        className="dashboard-group-heading"
-                        role="button"
-                        tabIndex={0}
-                        aria-label={`${collapsedGroups.ungrouped ? '展开' : '收起'}未分组推文`}
-                        aria-expanded={!collapsedGroups.ungrouped}
-                        onClick={() => toggleGroup('ungrouped')}
-                        onKeyDown={(event) => handleGroupHeadingKeyDown(event, 'ungrouped')}
-                      >
-                        <div className="dashboard-group-title">
-                          <Tooltip title={collapsedGroups.ungrouped ? '展开未分组推文' : '收起未分组推文'}>
-                            <Button
-                              aria-label={`${collapsedGroups.ungrouped ? '展开' : '收起'}未分组推文`}
-                              aria-expanded={!collapsedGroups.ungrouped}
+        <Spin spinning={loading && !showInitialLoading}>
+          {searchQuery ? (
+            <section className="dashboard-flat-results" aria-label="搜索结果">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
+                <Space size={8} wrap>
+                  <Text strong>搜索结果</Text>
+                  {searchResults && <Tag bordered={false}>共 {searchResults.total} 篇</Tag>}
+                </Space>
+                <Space size={8} wrap>
+                  <Select<SourceFilterValue>
+                    size="small"
+                    aria-label="按来源类型筛选"
+                    value={sourceFilter}
+                    options={SOURCE_FILTER_OPTIONS}
+                    style={{ width: 120 }}
+                    onChange={setSourceFilter}
+                  />
+                  <Button size="small" onClick={clearSearch}>返回全部</Button>
+                </Space>
+              </div>
+              {renderFlatDocuments(searchResults, 'search')}
+            </section>
+          ) : (
+            <>
+              <Tabs
+                activeKey={view}
+                onChange={handleViewChange}
+                className="dashboard-view-tabs"
+                tabBarExtraContent={toolbarFilters}
+                items={[
+                  { key: 'grouped', label: '分组浏览' },
+                  { key: 'all', label: '全部推文' },
+                ]}
+              />
+              {view === 'all' ? renderFlatDocuments(allDocuments, 'all') : (
+                !groupedWorkspace ? null : groupedWorkspace.groups.total === 0 && groupedWorkspace.ungrouped.total === 0 ? (
+                  <Empty description="还没有任何推文，点击右上角新建、导入或创建分组" />
+                ) : (
+                  <>
+                    {groupedWorkspace.groups.items.map(renderGroup)}
+                    {groupedWorkspace.ungrouped.total > 0 && (
+                      <section className={`dashboard-group dashboard-ungrouped${collapsedGroups.ungrouped ? ' is-collapsed' : ''}`}>
+                        <div className="dashboard-group-heading">
+                          <button
+                            type="button"
+                            className="dashboard-group-heading-btn"
+                            aria-label={`${collapsedGroups.ungrouped ? '展开' : '收起'}未分组推文`}
+                            aria-expanded={!collapsedGroups.ungrouped}
+                            onClick={() => toggleGroup('ungrouped')}
+                          >
+                            <span
                               className={`dashboard-group-toggle${collapsedGroups.ungrouped ? ' is-collapsed' : ''}`}
-                              type="text"
-                              icon={<DownOutlined className="dashboard-group-toggle-icon" />}
-                              onClick={(event) => {
-                                event.stopPropagation()
-                                toggleGroup('ungrouped')
-                              }}
-                              onKeyDown={(event) => event.stopPropagation()}
-                            />
-                          </Tooltip>
-                          <span className="dashboard-group-icon"><FolderOpenOutlined /></span>
-                          <div>
-                            <div className="dashboard-group-name"><Text strong>未分组</Text><Tag bordered={false} className="dashboard-group-count">{groupedWorkspace.ungrouped.total} 篇</Tag></div>
-                            <div className="dashboard-group-meta"><span>尚未归类的推文</span></div>
+                              aria-hidden="true"
+                              style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, flex: '0 0 auto', color: 'var(--app-text-secondary)' }}
+                            >
+                              <DownOutlined className="dashboard-group-toggle-icon" />
+                            </span>
+                            <span className="dashboard-group-icon" aria-hidden="true"><FolderOpenOutlined /></span>
+                            <div style={{ minWidth: 0 }}>
+                              <div className="dashboard-group-name">
+                                <Text strong>未分组</Text>
+                                <Tag bordered={false} className="dashboard-group-count">{groupedWorkspace.ungrouped.total} 篇</Tag>
+                              </div>
+                              <div className="dashboard-group-meta"><span>尚未归类的推文</span></div>
+                            </div>
+                          </button>
+                          <Space className="dashboard-group-actions" size={2}>
+                            <Tooltip title="新建未分组推文">
+                              <Button aria-label="新建未分组推文" type="text" icon={<FileAddOutlined />} onClick={() => handleCreateBlank()}>
+                                <span className="dashboard-group-create-label">新建推文</span>
+                              </Button>
+                            </Tooltip>
+                          </Space>
+                        </div>
+                        <div className={`dashboard-group-collapse${collapsedGroups.ungrouped ? ' is-collapsed' : ''}`} aria-hidden={Boolean(collapsedGroups.ungrouped)}>
+                          <div className="dashboard-group-collapse-inner" inert={Boolean(collapsedGroups.ungrouped)}>
+                            <div className="dashboard-group-content">
+                              {renderDocuments(groupedWorkspace.ungrouped, (page, pageSize) => {
+                                void loadUngroupedDocumentPage(pageSize === groupedWorkspace.ungrouped.page_size ? page : 1, pageSize)
+                              }, false, GROUP_DOCUMENT_PAGE_SIZE_OPTIONS)}
+                            </div>
                           </div>
                         </div>
-                        <Space className="dashboard-group-actions" size={2} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
-                          <Tooltip title="新建未分组推文">
-                            <Button aria-label="新建未分组推文" type="text" icon={<FileAddOutlined />} onClick={() => handleCreateBlank()}>
-                              <span className="dashboard-group-create-label">新建推文</span>
-                            </Button>
-                          </Tooltip>
-                        </Space>
+                      </section>
+                    )}
+                    {groupedWorkspace.groups.total > groupedWorkspace.groups.page_size && (
+                      <div className="dashboard-workspace-pagination">
+                        <Pagination
+                          current={groupedWorkspace.groups.page}
+                          pageSize={groupedWorkspace.groups.page_size}
+                          total={groupedWorkspace.groups.total}
+                          showSizeChanger
+                          pageSizeOptions={[10, 20, 50]}
+                          showTotal={(total) => `共 ${total} 个分组`}
+                          onChange={(page, pageSize) => {
+                            void loadGroupedWorkspace(pageSize === groupedWorkspace.groups.page_size ? page : 1, pageSize)
+                          }}
+                        />
                       </div>
-                      <div className={`dashboard-group-collapse${collapsedGroups.ungrouped ? ' is-collapsed' : ''}`} aria-hidden={Boolean(collapsedGroups.ungrouped)}>
-                        <div className="dashboard-group-collapse-inner" inert={Boolean(collapsedGroups.ungrouped)}>
-                          <div className="dashboard-group-content">
-                            {renderDocuments(groupedWorkspace.ungrouped, (page, pageSize) => {
-                              void loadUngroupedDocumentPage(pageSize === groupedWorkspace.ungrouped.page_size ? page : 1, pageSize)
-                            }, false, GROUP_DOCUMENT_PAGE_SIZE_OPTIONS)}
-                          </div>
-                        </div>
-                      </div>
-                    </section>
-                  )}
-                  {groupedWorkspace.groups.total > groupedWorkspace.groups.page_size && (
-                    <div className="dashboard-workspace-pagination">
-                      <Pagination
-                        current={groupedWorkspace.groups.page}
-                        pageSize={groupedWorkspace.groups.page_size}
-                        total={groupedWorkspace.groups.total}
-                        showSizeChanger
-                        pageSizeOptions={[10, 20, 50]}
-                        showTotal={(total) => `共 ${total} 个分组`}
-                        onChange={(page, pageSize) => {
-                          void loadGroupedWorkspace(pageSize === groupedWorkspace.groups.page_size ? page : 1, pageSize)
-                        }}
-                      />
-                    </div>
-                  )}
-                </>
-              )
-            )}
-          </>
-        )}
+                    )}
+                  </>
+                )
+              )}
+            </>
+          )}
+        </Spin>
       </Card>
+
       <Modal
         className="create-blank-document-modal"
         title="新建空白推文"
@@ -1191,25 +1414,107 @@ export default function DashboardPage() {
           if (!creating) setCreateBlankOpen(false)
         }}
         onOk={() => void submitCreateBlank()}
+        destroyOnHidden
       >
         <div className="create-blank-document-fields">
-          <Input
-            autoFocus
-            value={createBlankTitle}
-            placeholder="请输入标题"
-            onChange={(event) => setCreateBlankTitle(event.target.value)}
-            onPressEnter={() => void submitCreateBlank()}
-          />
-          <Select
-            allowClear
-            value={createBlankGroupId ?? undefined}
-            placeholder="选择分组（可选）"
-            options={groupOptions.map((group) => ({ value: group.id, label: group.name }))}
-            onChange={(value) => setCreateBlankGroupId(value ?? null)}
-            popupMatchSelectWidth={false}
-          />
+          <div>
+            <Text strong style={{ display: 'block', marginBottom: 6 }}>推文标题</Text>
+            <Input
+              autoFocus
+              value={createBlankTitle}
+              maxLength={DOCUMENT_TITLE_MAX_LENGTH}
+              showCount
+              placeholder="未命名推文（留空则使用默认标题）"
+              onChange={(event) => setCreateBlankTitle(event.target.value)}
+              onPressEnter={() => void submitCreateBlank()}
+            />
+          </div>
+          <div>
+            <Text strong style={{ display: 'block', marginBottom: 6 }}>所属分组（可选）</Text>
+            <Select
+              allowClear
+              style={{ width: '100%' }}
+              value={createBlankGroupId ?? undefined}
+              placeholder="选择分组（默认未分组）"
+              options={groupOptions.map((group) => ({ value: group.id, label: group.name }))}
+              onChange={(value) => setCreateBlankGroupId(value ?? null)}
+              popupMatchSelectWidth={false}
+            />
+          </div>
         </div>
       </Modal>
+
+      <Modal
+        title={groupModal?.mode === 'rename' ? '修改分组名称' : '新建推文分组'}
+        open={groupModal !== null}
+        okText="保存"
+        cancelText="取消"
+        confirmLoading={savingGroup}
+        onCancel={() => {
+          if (!savingGroup) setGroupModal(null)
+        }}
+        onOk={() => void submitGroupModal()}
+        destroyOnHidden
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <Text strong>分组名称</Text>
+          <Input
+            autoFocus
+            value={groupNameInput}
+            maxLength={GROUP_NAME_MAX_LENGTH}
+            showCount
+            status={groupNameError ? 'error' : undefined}
+            placeholder="例如：品牌活动"
+            onChange={(event) => {
+              setGroupNameInput(event.target.value)
+              if (groupNameError) setGroupNameError('')
+            }}
+            onPressEnter={() => void submitGroupModal()}
+          />
+          {groupNameError && <Text type="danger" style={{ fontSize: 12 }}>{groupNameError}</Text>}
+        </div>
+      </Modal>
+
+      <Modal
+        title="重命名推文"
+        open={renameDocTarget !== null}
+        okText="保存"
+        cancelText="取消"
+        confirmLoading={renamingDoc}
+        onCancel={() => {
+          if (!renamingDoc) setRenameDocTarget(null)
+        }}
+        onOk={() => void submitRenameDocument()}
+        destroyOnHidden
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <Text strong>推文标题</Text>
+          <Input
+            autoFocus
+            value={renameDocInput}
+            maxLength={DOCUMENT_TITLE_MAX_LENGTH}
+            showCount
+            status={renameDocError ? 'error' : undefined}
+            placeholder="请输入推文标题"
+            onChange={(event) => {
+              setRenameDocInput(event.target.value)
+              if (renameDocError) setRenameDocError('')
+            }}
+            onPressEnter={() => void submitRenameDocument()}
+          />
+          {renameDocError && <Text type="danger" style={{ fontSize: 12 }}>{renameDocError}</Text>}
+        </div>
+      </Modal>
+
+      {shareModalDoc && (
+        <DocumentShareModal
+          open={shareModalDoc !== null}
+          documentId={shareModalDoc.id}
+          documentTitle={shareModalDoc.title}
+          onClose={() => setShareModalDoc(null)}
+        />
+      )}
+
       <ImportReviewModal
         file={importFile}
         open={importReviewOpen}

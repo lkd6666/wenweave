@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
-import { Button, Card, Form, Input, Space, Typography, Upload, message } from 'antd'
+import { Button, Card, Form, Input, Popconfirm, Space, Typography, Upload } from 'antd'
 import type { UploadProps } from 'antd'
 import { DeleteOutlined, FileImageOutlined, SaveOutlined, UploadOutlined } from '@ant-design/icons'
 import { brandingApi } from '../../api/branding'
 import { ApiError } from '../../api/client'
 import { brandingAssetUrl, useAppBranding } from '../../brand/appBranding'
+import { appMessage } from '../../theme/appFeedback'
 
 const { Title, Text } = Typography
 
@@ -15,7 +16,7 @@ function errorMessage(error: unknown, fallback: string) {
 }
 
 export default function AdminBrandingPage() {
-  const { branding, refreshBranding } = useAppBranding()
+  const { branding, loading: brandingLoading, refreshBranding } = useAppBranding()
   const [form] = Form.useForm<{ system_name: string }>()
   const [saving, setSaving] = useState(false)
   const [uploading, setUploading] = useState<BrandingAssetKind | null>(null)
@@ -31,9 +32,9 @@ export default function AdminBrandingPage() {
       setSaving(true)
       await brandingApi.update(values.system_name.trim())
       await refreshBranding()
-      message.success('系统名称已保存')
+      appMessage.success('系统名称已保存')
     } catch (error) {
-      if (error instanceof ApiError) message.error(String(error.detail))
+      if (error instanceof ApiError) appMessage.error(String(error.detail))
     } finally {
       setSaving(false)
     }
@@ -44,9 +45,9 @@ export default function AdminBrandingPage() {
     try {
       await brandingApi.upload(kind, file)
       await refreshBranding()
-      message.success(kind === 'logo' ? 'Logo 已更新' : '网页图标已更新')
+      appMessage.success(kind === 'logo' ? 'Logo 已更新' : '网页图标已更新')
     } catch (error) {
-      message.error(errorMessage(error, '图片上传失败'))
+      appMessage.error(errorMessage(error, '图片上传失败'))
     } finally {
       setUploading(null)
     }
@@ -57,9 +58,9 @@ export default function AdminBrandingPage() {
     try {
       await brandingApi.remove(kind)
       await refreshBranding()
-      message.success(kind === 'logo' ? 'Logo 已移除' : '网页图标已恢复默认')
+      appMessage.success(kind === 'logo' ? 'Logo 已移除' : '网页图标已恢复默认')
     } catch (error) {
-      message.error(errorMessage(error, '移除图片失败'))
+      appMessage.error(errorMessage(error, '移除图片失败'))
     } finally {
       setRemoving(null)
     }
@@ -93,7 +94,17 @@ export default function AdminBrandingPage() {
           <Upload {...uploadProps(kind)}>
             <Button icon={<UploadOutlined />} loading={loading}>上传</Button>
           </Upload>
-          {url && <Button danger icon={<DeleteOutlined />} loading={removingAsset} onClick={() => void removeAsset(kind)}>移除</Button>}
+          {url && (
+            <Popconfirm
+              title={isLogo ? '确认移除系统 Logo？' : '确认移除网页图标并恢复默认？'}
+              okText="移除"
+              cancelText="取消"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => void removeAsset(kind)}
+            >
+              <Button danger icon={<DeleteOutlined />} loading={removingAsset}>移除</Button>
+            </Popconfirm>
+          )}
         </Space>
       </section>
     )
@@ -108,7 +119,7 @@ export default function AdminBrandingPage() {
         </div>
       </header>
 
-      <Card className="branding-name-card">
+      <Card className="branding-name-card" loading={brandingLoading}>
         <Form form={form} layout="vertical" onFinish={() => void saveSystemName()}>
           <Form.Item label="系统名称" name="system_name" rules={[{ required: true, whitespace: true, message: '请输入系统名称' }, { max: 120, message: '系统名称不能超过 120 个字符' }]}>
             <Input maxLength={120} placeholder="例如：公众号 AI 排版系统" />
@@ -117,7 +128,7 @@ export default function AdminBrandingPage() {
         </Form>
       </Card>
 
-      <Card className="branding-assets-card">
+      <Card className="branding-assets-card" loading={brandingLoading}>
         <div className="branding-assets-list">
           {asset('logo')}
           {asset('favicon')}

@@ -64,22 +64,38 @@ export default function ViewportFitGuide() {
     setDismissedKey(null)
     scheduleMeasure()
 
+    const layout = document.querySelector<HTMLElement>('.app-layout')
     const content = document.querySelector<HTMLElement>('.app-content')
     const resizeObserver = typeof ResizeObserver === 'undefined'
       ? null
       : new ResizeObserver(scheduleMeasure)
-    resizeObserver?.observe(document.documentElement)
-    if (content) resizeObserver?.observe(content)
+    let observedToolbar: HTMLElement | null = null
 
-    const mutationObserver = new MutationObserver(scheduleMeasure)
-    mutationObserver.observe(content ?? document.body, { childList: true, subtree: true })
+    const bindToolbar = () => {
+      const toolbar = document.querySelector<HTMLElement>('.editor-toolbar')
+      if (toolbar && toolbar !== observedToolbar) {
+        if (observedToolbar) resizeObserver?.unobserve(observedToolbar)
+        observedToolbar = toolbar
+        resizeObserver?.observe(toolbar)
+        scheduleMeasure()
+      }
+    }
+
+    resizeObserver?.observe(document.documentElement)
+    if (layout) resizeObserver?.observe(layout)
+    if (content) resizeObserver?.observe(content)
+    bindToolbar()
+
+    // Retry briefly once after lazy route mount so editor-toolbar is observed without
+    // attaching a costly subtree MutationObserver that triggers reflow on every stream frame.
+    const lateBindTimer = window.setTimeout(bindToolbar, 350)
     window.addEventListener('resize', scheduleMeasure)
     window.visualViewport?.addEventListener('resize', scheduleMeasure)
 
     return () => {
+      window.clearTimeout(lateBindTimer)
       if (frameRef.current !== null) window.cancelAnimationFrame(frameRef.current)
       resizeObserver?.disconnect()
-      mutationObserver.disconnect()
       window.removeEventListener('resize', scheduleMeasure)
       window.visualViewport?.removeEventListener('resize', scheduleMeasure)
     }
@@ -93,7 +109,7 @@ export default function ViewportFitGuide() {
         type="warning"
         showIcon
         closable
-        message={copy.message}
+        title={copy.message}
         description={copy.description}
         onClose={() => setDismissedKey(issueKey)}
       />

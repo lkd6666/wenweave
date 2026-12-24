@@ -13,7 +13,6 @@ import {
   Progress,
   Spin,
   Tag,
-  message,
 } from 'antd'
 import {
   EditOutlined,
@@ -36,9 +35,11 @@ import type {
   GzhThemeReferenceAsset,
   GzhThemeVersion,
 } from '../types'
+import { appMessage, appModal } from '../theme/appFeedback'
 import { frameThemeDocument } from '../utils/themePreview'
 import { SANDBOX_ALLOW_NEW_WINDOW } from '../utils/frameLinks'
 import { AiImageGeneration } from './AiOutput'
+import './ResourcePanelsPolish.css'
 
 interface ThemeManagerModalProps {
   open: boolean
@@ -90,6 +91,7 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [wizardOpen, setWizardOpen] = useState(false)
+  const [wizardError, setWizardError] = useState<string | null>(null)
   const [wizard, setWizard] = useState<WizardDraft>(EMPTY_WIZARD)
   const [assets, setAssets] = useState<GzhThemeReferenceAsset[]>([])
   const [uploading, setUploading] = useState(false)
@@ -109,6 +111,7 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
   const generationProgressPercent = generationProgressTotal
     ? Math.round((generationProgressCurrent / generationProgressTotal) * 100)
     : 0
+  const generating = Boolean(generation && ['pending', 'running'].includes(generation.status))
 
   const loadThemes = useCallback(async () => {
     setLoading(true)
@@ -142,7 +145,7 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
     const timer = window.setTimeout(() => {
       void gzhThemesApi.getGeneration(generation.id)
         .then((next) => setGeneration(next))
-        .catch((err) => setError(errorText(err, '主题生成状态读取失败')))
+        .catch((err) => setWizardError(errorText(err, '主题生成状态读取失败')))
     }, 1000)
     return () => window.clearTimeout(timer)
   }, [generation])
@@ -156,6 +159,7 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
 
   const closeWizard = () => {
     setWizardOpen(false)
+    setWizardError(null)
     setWizard(EMPTY_WIZARD)
     setAssets([])
     setGeneration(null)
@@ -163,8 +167,22 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
     setGenerationBusy(false)
   }
 
+  const requestCloseWizard = () => {
+    if (generating) {
+      appModal.confirm({
+        title: '主题仍在生成中',
+        content: '关闭向导后将离开当前进度视图，后台生成任务不会自动终止。确定要关闭吗？',
+        okText: '确认关闭',
+        cancelText: '继续等待',
+        onOk: closeWizard,
+      })
+      return
+    }
+    closeWizard()
+  }
+
   const openWizard = (theme: GzhThemeManagerItem | null = null) => {
-    setError(null)
+    setWizardError(null)
     setAssets([])
     setGeneration(null)
     setAdjustment('')
@@ -184,7 +202,7 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
     if (!files?.length || uploading) return
     const selected = Array.from(files).slice(0, Math.max(0, 5 - assets.length))
     if (!selected.length) {
-      message.warning('最多上传 5 张参考图')
+      appMessage.warning('最多上传 5 张参考图')
       return
     }
     setUploading(true)
@@ -192,7 +210,7 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
       const uploaded = await Promise.all(selected.map((file) => gzhThemesApi.uploadReferenceAsset(file)))
       setAssets((previous) => [...previous, ...uploaded])
     } catch (err) {
-      message.error(errorText(err, '参考图上传失败'))
+      appMessage.error(errorText(err, '参考图上传失败'))
     } finally {
       setUploading(false)
       if (uploadInputRef.current) uploadInputRef.current.value = ''
@@ -201,7 +219,7 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
 
   const createGeneration = async (extraInstruction = '') => {
     if (!generationModelId) {
-      message.warning('请选择 AI 模型')
+      appMessage.warning('请选择 AI 模型')
       return
     }
     const previousFailure = generation?.status === 'failed' ? generation.error_message.trim() : ''
@@ -212,11 +230,11 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
       extraInstruction ? `补充调整：${extraInstruction.trim()}` : '',
     ].filter(Boolean).join('\n\n')
     if (brief.length < 8) {
-      message.warning('请先描述希望的模板风格')
+      appMessage.warning('请先描述希望的模板风格')
       return
     }
     setGenerationBusy(true)
-    setError(null)
+    setWizardError(null)
     try {
       const created = await gzhThemesApi.createGeneration({
         model_id: generationModelId,
@@ -231,7 +249,7 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
       setGeneration(created)
       setAdjustment('')
     } catch (err) {
-      setError(errorText(err, '主题生成任务创建失败'))
+      setWizardError(errorText(err, '主题生成任务创建失败'))
     } finally {
       setGenerationBusy(false)
     }
@@ -242,13 +260,14 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
     try {
       setGeneration(await gzhThemesApi.cancelGeneration(generation.id))
     } catch (err) {
-      setError(errorText(err, '取消主题生成失败'))
+      setWizardError(errorText(err, '取消主题生成失败'))
     }
   }
 
   const saveDraft = async () => {
     if (!generation || generation.status !== 'succeeded') return
     setSaving(true)
+    setWizardError(null)
     try {
       await gzhThemesApi.saveGeneration(generation.id, {
         name: wizard.name.trim(),
@@ -257,11 +276,11 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
         accent_color: wizard.accentColor.trim(),
         scenarios: splitScenarios(wizard.scenarios),
       })
-      message.success(wizard.theme ? '新版本草稿已保存' : '模板草稿已保存')
+      appMessage.success(wizard.theme ? '新版本草稿已保存' : '模板草稿已保存')
       closeWizard()
       await loadThemes()
     } catch (err) {
-      setError(errorText(err, '保存主题草稿失败'))
+      setWizardError(errorText(err, '保存主题草稿失败'))
     } finally {
       setSaving(false)
     }
@@ -274,7 +293,7 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
       const result = await gzhThemesApi.previewVersion(version.id)
       setPreviewHtml(result.html)
     } catch (err) {
-      message.error(errorText(err, '模板预览加载失败'))
+      appMessage.error(errorText(err, '模板预览加载失败'))
     }
   }
 
@@ -282,11 +301,11 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
     setPublishingId(version.id)
     try {
       await gzhThemesApi.publishVersion(version.id)
-      message.success('新版本已发布，后续文章可以使用它')
+      appMessage.success('新版本已发布，后续文章可以使用它')
       await loadThemes()
       await onThemesChanged()
     } catch (err) {
-      message.error(errorText(err, '模板发布失败'))
+      appMessage.error(errorText(err, '模板发布失败'))
     } finally {
       setPublishingId(null)
     }
@@ -295,11 +314,11 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
   const archive = async (theme: GzhThemeManagerItem) => {
     try {
       await gzhThemesApi.archiveTheme(theme.id)
-      message.success('模板已归档，不再出现在用户主题库中')
+      appMessage.success('模板已归档，不再出现在用户主题库中')
       await loadThemes()
       await onThemesChanged()
     } catch (err) {
-      message.error(errorText(err, '归档模板失败'))
+      appMessage.error(errorText(err, '归档模板失败'))
     }
   }
 
@@ -317,11 +336,11 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
         source_markdown: values.source_markdown.trim(),
         preview_html: values.preview_html.trim(),
       })
-      message.success('高级导入已保存为草稿')
+      appMessage.success('高级导入已保存为草稿')
       advancedForm.resetFields()
       await loadThemes()
     } catch (err) {
-      if (err instanceof ApiError) message.error(String(err.detail))
+      if (err instanceof ApiError) appMessage.error(String(err.detail))
     }
   }
 
@@ -340,7 +359,7 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
           <div><strong>自定义模板</strong><span>用风格描述和参考图生成，发布前先预览整套组件。</span></div>
           <Button type="primary" icon={<PlusOutlined />} onClick={() => openWizard()} disabled={!models.length}>新建模板</Button>
         </div>
-        {!models.length && <Alert type="info" showIcon message="暂无可用 AI 模型，请联系管理员配置" style={{ marginBottom: 12 }} />}
+        {!models.length && <Alert type="info" showIcon title="暂无可用 AI 模型，请联系管理员配置" style={{ marginBottom: 12 }} />}
         {error && <FriendlyErrorAlert error={error} context="theme" title="主题操作失败" style={{ marginBottom: 12 }} />}
         {loading ? <div className="theme-manager-loading"><Spin /></div> : themes.length ? (
           <div className="theme-manager-grid">
@@ -362,14 +381,28 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
                     <p>{theme.description || '尚未填写简介'}</p>
                     <div className="theme-manager-card-tags">{theme.scenarios.slice(0, 3).map((item) => <Tag key={item}>{item}</Tag>)}</div>
                     <div className="theme-manager-version-line">
-                      {theme.versions.map((version) => <Button key={version.id} type="text" size="small" onClick={() => void openVersionPreview(version)}>{versionLabel(version)}{version.status === 'draft' ? ' 草稿' : ''}</Button>)}
+                      {theme.versions.map((version) => {
+                        const isActiveVersion = version.id === theme.active_version_id
+                        return (
+                          <Button
+                            key={version.id}
+                            type={isActiveVersion ? 'default' : 'text'}
+                            size="small"
+                            className={isActiveVersion ? 'is-active-version' : undefined}
+                            onClick={() => void openVersionPreview(version)}
+                          >
+                            {versionLabel(version)}
+                            {isActiveVersion ? ' 当前线上' : version.status === 'draft' ? ' 草稿' : ''}
+                          </Button>
+                        )
+                      })}
                     </div>
                     <div className="theme-manager-card-actions">
                       {theme.active_version_id && <Button size="small" icon={<EyeOutlined />} onClick={() => {
                         const active = theme.versions.find((item) => item.id === theme.active_version_id)
                         if (active) void openVersionPreview(active)
                       }}>预览</Button>}
-                      {theme.status !== 'archived' && <Button size="small" icon={<EditOutlined />} onClick={() => openWizard(theme)} disabled={!modelId}>调整</Button>}
+                      {theme.status !== 'archived' && <Button size="small" icon={<EditOutlined />} onClick={() => openWizard(theme)} disabled={!models.length}>调整</Button>}
                       {drafts.map((version) => (
                         <Popconfirm key={version.id} title={`发布 ${versionLabel(version)}？`} description="它会成为所有用户后续可选的版本。" okText="发布" cancelText="取消" onConfirm={() => void publishVersion(version)}>
                           <Button size="small" type="primary" icon={<SendOutlined />} loading={publishingId === version.id}>发布 {versionLabel(version)}</Button>
@@ -409,16 +442,18 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
       <Modal
         title={wizard.theme ? `调整「${wizard.theme.name}」` : '新建模板草稿'}
         open={wizardOpen}
-        onCancel={closeWizard}
+        onCancel={requestCloseWizard}
+        mask={{ closable: !generating }}
         footer={null}
         width={980}
         destroyOnHidden
         className="theme-wizard-modal"
       >
+        {wizardError && <FriendlyErrorAlert error={wizardError} context="theme" title="主题生成操作失败" style={{ marginBottom: 12 }} />}
         <div className="theme-wizard-layout">
           <section className="theme-wizard-form">
             <label>生成模型
-              <ModelSelector models={models} value={generationModelId} onChange={setGenerationModelId} disabled={Boolean(generation && ['pending', 'running'].includes(generation.status))} />
+              <ModelSelector models={models} value={generationModelId} onChange={setGenerationModelId} disabled={generating} />
             </label>
             <label>想要的模板风格 <b>*</b></label>
             <Input.TextArea value={wizard.brief} onChange={(event) => setWizard((current) => ({ ...current, brief: event.target.value }))} maxLength={4000} autoSize={{ minRows: 7, maxRows: 12 }} placeholder="例如：深色但不压抑的技术复盘，标题像实验记录，正文留白充足，重点使用细线和数据标签。" />
@@ -433,11 +468,11 @@ export default function ThemeManagerModal({ open, modelId, models, onClose, onTh
             <div className="theme-wizard-reference-head"><span>参考图（可选，最多 5 张）</span><Button size="small" icon={<FileImageOutlined />} loading={uploading} onClick={() => uploadInputRef.current?.click()}>上传参考图</Button></div>
             <input ref={uploadInputRef} className="theme-wizard-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple onChange={(event) => void uploadReferences(event.target.files)} />
             {assets.length > 0 && <div className="theme-wizard-assets">{assets.map((asset) => <Tag closable key={asset.id} onClose={() => setAssets((items) => items.filter((item) => item.id !== asset.id))}>{asset.filename}</Tag>)}</div>}
-            <Button type="primary" size="large" block icon={generation ? <ReloadOutlined /> : <PlusOutlined />} loading={generationBusy} disabled={!generationModelId || ['pending', 'running'].includes(generation?.status ?? '')} onClick={() => void createGeneration()}>{generation ? '按当前要求重新生成' : '生成整套模板预览'}</Button>
-            {generation && ['pending', 'running'].includes(generation.status) && <Button block icon={<StopOutlined />} onClick={() => void cancelGeneration()}>停止生成</Button>}
+            <Button type="primary" size="large" block icon={generation ? <ReloadOutlined /> : <PlusOutlined />} loading={generationBusy} disabled={!generationModelId || generating} onClick={() => void createGeneration()}>{generation ? '按当前要求重新生成' : '生成整套模板预览'}</Button>
+            {generating && <Button block icon={<StopOutlined />} onClick={() => void cancelGeneration()}>停止生成</Button>}
           </section>
           <section className="theme-wizard-result">
-            {generation && ['pending', 'running'].includes(generation.status) && (
+            {generating && (
               <div className="theme-wizard-progress">
                 <AiImageGeneration
                   status="running"

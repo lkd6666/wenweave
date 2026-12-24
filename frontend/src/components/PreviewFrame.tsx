@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { forwardRef, memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { Button, ColorPicker, Drawer, Image, InputNumber, Modal, Popover, Segmented, Select, Spin, Tooltip, message } from 'antd'
 import BarsOutlined from '@ant-design/icons/BarsOutlined'
@@ -23,6 +23,8 @@ import {
   StarOutlined,
   UndoOutlined,
   UnderlineOutlined,
+  ClearOutlined,
+  CloseOutlined,
   ZoomInOutlined,
 } from '@ant-design/icons'
 import type { PreviewImageTarget, SelectedElementContext } from '../types'
@@ -44,7 +46,9 @@ import { normalizeSvgTextBreaks } from '../utils/svgTextEditing'
 import type { SvgImageLayer } from '../utils/svgImageLayers'
 import { frameDocumentWithNewWindowLinks, markLinksToOpenInNewWindow, SANDBOX_SAME_ORIGIN_ALLOW_NEW_WINDOW } from '../utils/frameLinks'
 import { ARTICLE_RENDER_CSS, ARTICLE_RENDER_ROOT_CLASS, ARTICLE_RENDER_VIEWPORT } from '../utils/articleFrame'
-import { buildDarkModePreviewDocument, DARK_MODE_PREVIEW_SANDBOX, isDarkModePreviewHeightMessage } from '../utils/darkModePreview'
+import { buildDarkModePreviewDocument, DARK_MODE_PREVIEW_SANDBOX, DARK_MODE_PREVIEW_UPDATE_MESSAGE, isDarkModePreviewHeightMessage } from '../utils/darkModePreview'
+import { articleHtmlWithNewWindowLinks } from '../utils/frameLinks'
+import { appMessage } from '../theme/appFeedback'
 import { documentsApi } from '../api/documents'
 import ImageCropModal from './ImageCropModal'
 import type { CropRect } from '../utils/imageCrop'
@@ -90,6 +94,8 @@ interface PreviewFrameProps {
   onActiveImageChange: (target: PreviewImageTarget | null) => void
   onAiImageAction: (mode: 'generate' | 'edit', target: PreviewImageTarget) => void
   onExternalImagesPasted: () => void
+  onClearSelection?: () => void
+  onSaveShortcut?: () => void
 }
 
 const EMPTY_PREVIEW_HTML = '<p style="color:#999;text-align:center;margin-top:40px;">暂无内容，可通过对话让 AI 生成排版</p>'
@@ -114,6 +120,42 @@ const FONT_OPTIONS = [
   { value: 'Arial', label: 'Arial' },
 ]
 const LINE_HEIGHT_OPTIONS = ['1', '1.2', '1.4', '1.5', '1.6', '1.8', '2', '2.4']
+const DISALLOWED_PASTE_URI = /^\s*(?:javascript|vbscript):/i
+
+function sanitizePastedFragment(fragment: DocumentFragment): void {
+  fragment.querySelectorAll('script, style, iframe, object, embed, link, meta, title, head').forEach((node) => node.remove())
+  fragment.querySelectorAll<HTMLElement>('*').forEach((element) => {
+    element.getAttributeNames().forEach((name) => {
+      const lower = name.toLowerCase()
+      if (lower.startsWith('on') || lower === 'id' || lower.startsWith('data-spm')) {
+        element.removeAttribute(name)
+        return
+      }
+      if ((lower === 'href' || lower === 'src') && DISALLOWED_PASTE_URI.test(element.getAttribute(name) ?? '')) {
+        element.removeAttribute(name)
+      }
+    })
+    const rawStyle = element.getAttribute('style')
+    if (rawStyle) {
+      const cleaned = rawStyle
+        .split(';')
+        .map((rule) => rule.trim())
+        .filter((rule) => {
+          if (!rule) return false
+          const [prop, ...rest] = rule.split(':')
+          if (!prop || !rest.length) return false
+          const p = prop.trim().toLowerCase()
+          const v = rest.join(':').trim().toLowerCase()
+          if (p.startsWith('mso-') || p === 'position' && (v === 'fixed' || v === 'sticky')) return false
+          if (p === 'width' && /^\d{4,}px$/.test(v)) return false
+          return true
+        })
+        .join('; ')
+      if (cleaned) element.setAttribute('style', cleaned)
+      else element.removeAttribute('style')
+    }
+  })
+}
 
 function createDarkModePreviewToken(): string {
   const values = new Uint32Array(4)
@@ -295,6 +337,8 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
   onActiveImageChange,
   onAiImageAction,
   onExternalImagesPasted,
+  onClearSelection,
+  onSaveShortcut,
 }, ref) {
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const darkModeIframeRef = useRef<HTMLIFrameElement>(null)
@@ -334,6 +378,15 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
   const editUndoStackRef = useRef<string[]>([])
   const editRedoStackRef = useRef<string[]>([])
   const pendingInputHistoryRef = useRef<string | null>(null)
+  const lastInputHistoryAtRef = useRef(0)
+  const imeComposingRef = useRef(false)
+  const imeBaselineHtmlRef = useRef<string | null>(null)
+  const frameListenersCleanupRef = useRef<(() => void) | null>(null)
+  const selectHoveredNodeRef = useRef<Element | null>(null)
+  const selectedElementsRef = useRef(selectedElements)
+  const onSaveShortcutRef = useRef(onSaveShortcut)
+  const onClearSelectionRef = useRef(onClearSelection)
+  const contentHeightRef = useRef(240)
   const textSelectionRangeRef = useRef<Range | null>(null)
   const pendingTextFormatRangeRef = useRef<Range | null>(null)
   const textToolbarTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -393,6 +446,10 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
   const [mobileEditTarget, setMobileEditTarget] = useState<MobileEditTarget>('text')
   const [mobileBlockMultiSelect, setMobileBlockMultiSelect] = useState(false)
   const [mobileEditorPanel, setMobileEditorPanel] = useState<MobileEditorPanel>(null)
+  const [canUndoState, setCanUndoState] = useState(false)
+  const [canRedoState, setCanRedoState] = useState(false)
+  const [hasSelectedImageState, setHasSelectedImageState] = useState(false)
+  const [imageToolbarAnchor, setImageToolbarAnchor] = useState<{ top: number; left: number; maxWidth: number } | null>(null)
 
   modeRef.current = mode
   activeRef.current = active
@@ -413,15 +470,22 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
   onActiveImageChangeRef.current = onActiveImageChange
   onAiImageActionRef.current = onAiImageAction
   onExternalImagesPastedRef.current = onExternalImagesPasted
+  selectedElementsRef.current = selectedElements
+  onSaveShortcutRef.current = onSaveShortcut
+  onClearSelectionRef.current = onClearSelection
+  contentHeightRef.current = contentHeight
 
+  const darkModeInitialHtmlRef = useRef<string>(html || EMPTY_PREVIEW_HTML)
   const activeDarkModePreviewDocument = useMemo(() => {
     if (!darkMode) return null
     const token = createDarkModePreviewToken()
+    const initialHtml = htmlRef.current || EMPTY_PREVIEW_HTML
+    darkModeInitialHtmlRef.current = initialHtml
     return {
       token,
-      srcDoc: buildDarkModePreviewDocument({ html: html || EMPTY_PREVIEW_HTML, token }),
+      srcDoc: buildDarkModePreviewDocument({ html: initialHtml, token }),
     }
-  }, [darkMode, html])
+  }, [darkMode])
   const [retainedDarkModePreviewDocument, setRetainedDarkModePreviewDocument] = useState<{
     token: string
     srcDoc: string
@@ -446,10 +510,11 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
   }, [darkMode, retainedDarkModePreviewDocument])
 
   // Register before the browser gets a chance to deliver the srcDoc frame's
-  // initial postMessage; a regular effect can miss that first height report.
+  // initial postMessage; do not depend on contentHeight so light-frame layout
+  // jitter never unbinds the listener or flashes the dark frame.
   useLayoutEffect(() => {
     if (!darkMode || !activeDarkModePreviewDocument) return
-    setDarkModeContentHeight(contentHeight)
+    setDarkModeContentHeight(contentHeightRef.current)
     const expectedToken = activeDarkModePreviewDocument.token
     const receiveHeight = (event: MessageEvent<unknown>) => {
       if (event.source !== darkModeIframeRef.current?.contentWindow) return
@@ -461,7 +526,23 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
     }
     window.addEventListener('message', receiveHeight)
     return () => window.removeEventListener('message', receiveHeight)
-  }, [activeDarkModePreviewDocument, contentHeight, darkMode])
+  }, [activeDarkModePreviewDocument, darkMode])
+
+  // Incrementally update persistent dark-mode frame via postMessage when HTML changes.
+  useEffect(() => {
+    if (!darkMode || !activeDarkModePreviewDocument || darkModeReadyToken !== activeDarkModePreviewDocument.token) return
+    const nextHtml = html || EMPTY_PREVIEW_HTML
+    if (nextHtml === darkModeInitialHtmlRef.current) return
+    darkModeInitialHtmlRef.current = nextHtml
+    darkModeIframeRef.current?.contentWindow?.postMessage(
+      {
+        type: DARK_MODE_PREVIEW_UPDATE_MESSAGE,
+        token: activeDarkModePreviewDocument.token,
+        html: articleHtmlWithNewWindowLinks(nextHtml),
+      },
+      '*',
+    )
+  }, [activeDarkModePreviewDocument, darkMode, darkModeReadyToken, html])
 
   useEffect(
     () => () => {
@@ -472,6 +553,7 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
       if (previewLoadingDelayRef.current) clearTimeout(previewLoadingDelayRef.current)
       if (previewLoadingTimeoutRef.current) clearTimeout(previewLoadingTimeoutRef.current)
       if (previewLoadingFrameRef.current !== null) window.cancelAnimationFrame(previewLoadingFrameRef.current)
+      frameListenersCleanupRef.current?.()
       previewResourceCleanupRef.current?.()
       svgPickerCleanupRef.current?.()
       imageActionRef.current?.remove()
@@ -507,6 +589,47 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
     textToolbarBasePositionRef.current = nextPosition
     setTextToolbarPosition(nextPosition)
   }, [textToolbarPosition])
+
+  useLayoutEffect(() => {
+    if (!active || compact || mode !== 'edit' || !hasSelectedImageState) {
+      setImageToolbarAnchor(null)
+      return
+    }
+    const shell = shellRef.current
+    if (!shell) return
+    const syncAnchor = () => {
+      const rect = shell.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) {
+        setImageToolbarAnchor(null)
+        return
+      }
+      const next = {
+        top: Math.max(8, Math.round(rect.top + 8)),
+        left: Math.round(rect.left + rect.width / 2),
+        maxWidth: Math.max(200, Math.round(rect.width - 16)),
+      }
+      setImageToolbarAnchor((prev) => (
+        prev && prev.top === next.top && prev.left === next.left && prev.maxWidth === next.maxWidth
+          ? prev
+          : next
+      ))
+    }
+    syncAnchor()
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncAnchor) : null
+    observer?.observe(shell)
+    const columns = shell.closest('.editor-columns')
+    if (columns) {
+      observer?.observe(columns)
+      Array.from(columns.children).forEach((child) => observer?.observe(child))
+    }
+    window.addEventListener('resize', syncAnchor)
+    window.addEventListener('scroll', syncAnchor, true)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', syncAnchor)
+      window.removeEventListener('scroll', syncAnchor, true)
+    }
+  }, [active, compact, mode, hasSelectedImageState])
 
   useEffect(() => {
     if (blockSelectionCount === 0) return
@@ -564,8 +687,24 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
   }, [compact, mode, revision])
 
   useEffect(() => {
-    if (selectedElements.length) return
-    clearDomSelection()
+    if (!selectedElements.length) {
+      clearDomSelection()
+      return
+    }
+    const body = iframeRef.current?.contentDocument?.body
+    if (!body) return
+    const activeSelectors = new Set(selectedElements.map((item) => item.selector))
+    const remaining: Element[] = []
+    for (const node of selectedNodesRef.current) {
+      if (!body.contains(node)) continue
+      const selector = makeSelector(node, body)
+      if (activeSelectors.has(selector)) {
+        remaining.push(node)
+      } else {
+        node.classList.remove('ai-element-selected')
+      }
+    }
+    selectedNodesRef.current = remaining
   }, [selectedElements])
 
   if (srcDocRef.current === null) {
@@ -583,7 +722,8 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
     }
     ${ARTICLE_RENDER_CSS}
     .ai-preview-selecting * { cursor: pointer !important; }
-    .ai-preview-selecting *:hover { outline: 1px dashed #91caff; outline-offset: 2px; }
+    .ai-preview-selecting .ai-select-hovered { outline: 1.5px dashed #1677ff !important; outline-offset: 2px; background-color: rgba(22, 119, 255, 0.04); }
+    .ai-preview-editing img[data-preview-upload-id] { opacity: 0.55; outline: 2px dashed #1677ff; }
     .ai-preview-editing { cursor: text; caret-color: #1677ff; }
     .ai-preview-editing:not(.ai-preview-mobile-block-editing),
     .ai-preview-editing:not(.ai-preview-mobile-block-editing) * {
@@ -869,6 +1009,8 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
     editUndoStackRef.current = []
     editRedoStackRef.current = []
     pendingInputHistoryRef.current = null
+    setCanUndoState(false)
+    setCanRedoState(false)
     onHistoryStateChangeRef.current({ canUndo: false, canRedo: false })
     replacePreviewBody(html)
   }, [active, html])
@@ -910,7 +1052,7 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
     const body = frameDocument?.body
     if (!frameDocument || !body) return 'failed'
 
-    const html = serialiseBody(body).trim()
+    const html = serialiseBodyForDraft(body).trim()
     if (!html || html === EMPTY_PREVIEW_HTML) return 'empty'
 
     const plainTextContainer = frameDocument.createElement('div')
@@ -966,26 +1108,39 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
     return copied ? 'copied' : 'failed'
   }
 
-  const recordEditChange = (previousHtml: string) => {
+  const recordEditChange = (previousHtml: string, coalesceWindowMs = 0) => {
     const body = iframeRef.current?.contentDocument?.body
     if (!body || previousHtml === serialiseBody(body)) return
+    const now = Date.now()
+    if (coalesceWindowMs > 0 && editUndoStackRef.current.length > 0 && now - lastInputHistoryAtRef.current < coalesceWindowMs) {
+      lastInputHistoryAtRef.current = now
+      return
+    }
+    lastInputHistoryAtRef.current = now
     if (editUndoStackRef.current.at(-1) === previousHtml) return
     editUndoStackRef.current.push(previousHtml)
     if (editUndoStackRef.current.length > MAX_EDIT_HISTORY_ENTRIES) editUndoStackRef.current.shift()
     editRedoStackRef.current = []
+    setCanUndoState(true)
+    setCanRedoState(false)
     onHistoryStateChangeRef.current({ canUndo: true, canRedo: false })
   }
 
   const restoreEditHistory = (direction: 'undo' | 'redo') => {
+    if (modeRef.current !== 'edit') return false
     const body = iframeRef.current?.contentDocument?.body
     if (!body) return false
-    const currentHtml = serialiseBody(body)
+    const currentHtml = serialiseBodyForDraft(body)
     const targetHtml = stepEditHistory(direction, currentHtml, editUndoStackRef.current, editRedoStackRef.current)
     if (targetHtml === null) return false
     pendingInputHistoryRef.current = null
+    const nextCanUndo = editUndoStackRef.current.length > 0
+    const nextCanRedo = editRedoStackRef.current.length > 0
+    setCanUndoState(nextCanUndo)
+    setCanRedoState(nextCanRedo)
     onHistoryStateChangeRef.current({
-      canUndo: editUndoStackRef.current.length > 0,
-      canRedo: editRedoStackRef.current.length > 0,
+      canUndo: nextCanUndo,
+      canRedo: nextCanRedo,
     })
     replacePreviewBody(targetHtml)
     const persistedHtml = serialiseBodyForDraft(body)
@@ -1085,7 +1240,10 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
       selectedNodesRef.current.splice(index, 1)
       onToggleSelectionRef.current(context, false)
     } else {
-      if (selectedElements.length >= 12) return
+      if (selectedElementsRef.current.length >= 12) {
+        appMessage.warning('最多同时引用 12 个元素，请先移除部分引用')
+        return
+      }
       element.classList.add('ai-element-selected')
       selectedNodesRef.current.push(element)
       onToggleSelectionRef.current(context, true)
@@ -1131,7 +1289,9 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
       }
     }
     svgPickerCleanupRef.current = () => {
-      pausedSvgs.forEach((svg) => svg.unpauseAnimations())
+      pausedSvgs.forEach((svg) => {
+        try { svg.unpauseAnimations() } catch { /* detached svg */ }
+      })
       document.documentElement.classList.remove('preview-svg-layer-picking')
       style.remove()
     }
@@ -1146,14 +1306,14 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
       return
     }
     const context = selectionContext(layer.element, body)
-    const alreadyAttached = selectedElements.some((selected) => selected.selector === context.selector && selected.html === context.html)
-    if (!alreadyAttached && selectedElements.length >= 12) {
-      message.warning('最多引用 12 个元素，请先移除其他引用')
+    const alreadyAttached = selectedElementsRef.current.some((selected) => selected.selector === context.selector && selected.html === context.html)
+    if (!alreadyAttached && selectedElementsRef.current.length >= 12) {
+      appMessage.warning('最多引用 12 个元素，请先移除其他引用')
       return
     }
     onAttachSelectedBlocksRef.current([context])
     closeSvgImagePicker()
-    message.success('已加入这张 SVG 图片，之前的引用已保留')
+    appMessage.success('已加入这张 SVG 图片，之前的引用已保留')
   }
 
   const updateBlockToolbarPosition = () => {
@@ -1368,7 +1528,10 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
       block.classList.add(BLOCK_HOVER_TRANSIENT_CLASS)
     }
     const bounds = block.getBoundingClientRect()
-    handle.style.left = `${Math.max(2, Math.round(bounds.left - 24))}px`
+    // Keep the handle flush to the left edge & slightly compact so it does not cover body text's first character.
+    const handleLeft = bounds.left >= 24 ? Math.round(bounds.left - 22) : 0
+    handle.style.width = bounds.left >= 24 ? '18px' : '11px'
+    handle.style.left = `${handleLeft}px`
     handle.style.top = `${Math.max(4, Math.round(bounds.top + Math.min(8, Math.max(0, bounds.height / 2 - 14))))}px`
     hoveredBlockRef.current = block
   }
@@ -1436,12 +1599,31 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
     })
   }
 
+  const selectParentEditableBlock = () => {
+    const body = iframeRef.current?.contentDocument?.body
+    const current = activeBlockRef.current
+    if (!body || !current || !current.parentElement || current.parentElement === body) return
+    let candidate: HTMLElement | null = current.parentElement
+    while (candidate && candidate !== body) {
+      if (candidate.matches('section, article, figure, table, ul, ol, blockquote, div')) {
+        setBlockSelection([candidate], candidate)
+        return
+      }
+      candidate = candidate.parentElement
+    }
+  }
+
   const duplicateSelectedBlocks = () => {
     commitBlockMutation((blocks) => {
       const ordered = sortBlocksInDocumentOrder(blocks)
       const parent = ordered[0]?.parentElement
       if (!parent || ordered.some((block) => block.parentElement !== parent)) return null
-      const copies = ordered.map((block) => cleanClone(block))
+      const copies = ordered.map((block) => {
+        const cloned = cleanClone(block)
+        cloned.removeAttribute('id')
+        cloned.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'))
+        return cloned
+      })
       const after = ordered.at(-1)?.nextSibling ?? null
       const fragment = parent.ownerDocument.createDocumentFragment()
       copies.forEach((copy) => fragment.append(copy))
@@ -1550,6 +1732,9 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
       document.removeEventListener('pointermove', onMove)
       document.removeEventListener('pointerup', finish)
       document.removeEventListener('pointercancel', finish)
+      window.removeEventListener('pointerup', finish)
+      window.removeEventListener('pointercancel', finish)
+      window.removeEventListener('blur', finish)
       blockDragCleanupRef.current = null
       clearBlockDropIndicator()
       if (!dragging || !drop) return
@@ -1570,6 +1755,9 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
     document.addEventListener('pointermove', onMove)
     document.addEventListener('pointerup', finish)
     document.addEventListener('pointercancel', finish)
+    window.addEventListener('pointerup', finish)
+    window.addEventListener('pointercancel', finish)
+    window.addEventListener('blur', finish)
   }
 
   const notifyExternalImagesPasted = () => {
@@ -1877,7 +2065,24 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
     window.requestAnimationFrame(updateTextToolbar)
   }
 
+  const applySelectedImageStyle = (mutate: (img: HTMLImageElement) => void) => {
+    const image = activeImageRef.current
+    const body = iframeRef.current?.contentDocument?.body
+    if (!image || !body || !body.contains(image) || modeRef.current !== 'edit') return
+    const previousHtml = serialiseBodyForDraft(body)
+    mutate(image)
+    recordEditChange(previousHtml)
+    emitCurrentHtmlChange()
+    syncHeight()
+    window.requestAnimationFrame(() => {
+      if (activeImageRef.current === image && image.isConnected && modeRef.current === 'edit') {
+        openImageAction(image)
+      }
+    })
+  }
+
   const removeImageAction = () => {
+    setHasSelectedImageState(false)
     activeImageRef.current?.classList.remove('ai-preview-image-selected')
     imageActionRef.current?.remove()
     imageActionRef.current = null
@@ -2009,6 +2214,7 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
     actions.style.top = `${Math.max(8, Math.min(maxTop, preferredTop))}px`
     image.classList.add('ai-preview-image-selected')
     activeImageRef.current = image
+    setHasSelectedImageState(true)
     imageActionRef.current = actions
     const sourceUrl = image.getAttribute('src')?.trim() || ''
     const imageIndex = Array.from(document.body.querySelectorAll('img')).indexOf(image)
@@ -2223,7 +2429,7 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
         return
       }
 
-      const previousHtml = serialiseBody(body)
+      const preInsertHtml = serialiseBodyForDraft(body)
       const image = document.createElement('img')
       image.src = localUrl
       image.alt = ''
@@ -2251,50 +2457,51 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
         }
         setBlockSelection([paragraph], paragraph)
       }
-      recordEditChange(previousHtml)
-      const nextHtml = serialiseBody(body)
-      renderedHtmlRef.current = nextHtml
+      // Do not push temporary blob URL into Undo history; push the clean pre-insert snapshot once upload succeeds.
+      renderedHtmlRef.current = serialiseBodyForDraft(body)
       syncHeight()
+      void Promise.resolve()
+        .then(() => onUploadImageRef.current(uploadFile))
+        .then((url) => {
+          const doc = iframeRef.current?.contentDocument
+          const liveBody = doc?.body
+          const pendingImage = liveBody?.querySelector<HTMLImageElement>(`img[data-preview-upload-id="${uploadId}"]`)
+          if (!liveBody || !pendingImage) return
+
+          pendingImage.src = url
+          pendingImage.removeAttribute('data-preview-upload-id')
+          pendingImage.addEventListener('load', syncHeight, { once: true })
+          recordEditChange(preInsertHtml)
+          const nextHtml = serialiseBodyForDraft(liveBody)
+          renderedHtmlRef.current = nextHtml
+          onHtmlChangeRef.current(nextHtml)
+          syncHeight()
+        })
+        .catch(() => {
+          const doc = iframeRef.current?.contentDocument
+          const liveBody = doc?.body
+          const pendingImage = liveBody?.querySelector<HTMLImageElement>(`img[data-preview-upload-id="${uploadId}"]`)
+          if (liveBody && pendingImage) {
+            pendingImage.remove()
+            const nextHtml = serialiseBodyForDraft(liveBody)
+            renderedHtmlRef.current = nextHtml
+            onHtmlChangeRef.current(nextHtml)
+            syncHeight()
+          }
+          appMessage.error('图片上传失败，请重试')
+        })
+        .finally(() => {
+          const url = pendingImageUploadsRef.current.get(uploadId)
+          pendingImageUploadsRef.current.delete(uploadId)
+          if (url) URL.revokeObjectURL(url)
+        })
+      return
     } catch (error) {
       pendingImageUploadsRef.current.delete(uploadId)
       URL.revokeObjectURL(localUrl)
       throw error
     }
 
-    void Promise.resolve()
-      .then(() => onUploadImageRef.current(uploadFile))
-      .then((url) => {
-        const document = iframeRef.current?.contentDocument
-        const body = document?.body
-        const pendingImage = body?.querySelector<HTMLImageElement>(`img[data-preview-upload-id="${uploadId}"]`)
-        if (!body || !pendingImage) return
-
-        const previousHtml = serialiseBody(body)
-        pendingImage.src = url
-        pendingImage.removeAttribute('data-preview-upload-id')
-        pendingImage.addEventListener('load', syncHeight, { once: true })
-        recordEditChange(previousHtml)
-        const nextHtml = serialiseBodyForDraft(body)
-        renderedHtmlRef.current = nextHtml
-        onHtmlChangeRef.current(nextHtml)
-        syncHeight()
-      })
-      .catch(() => {
-        const document = iframeRef.current?.contentDocument
-        const body = document?.body
-        const pendingImage = body?.querySelector<HTMLImageElement>(`img[data-preview-upload-id="${uploadId}"]`)
-        if (!body || !pendingImage) return
-        pendingImage.remove()
-        const nextHtml = serialiseBodyForDraft(body)
-        renderedHtmlRef.current = nextHtml
-        onHtmlChangeRef.current(nextHtml)
-        syncHeight()
-      })
-      .finally(() => {
-        const url = pendingImageUploadsRef.current.get(uploadId)
-        pendingImageUploadsRef.current.delete(uploadId)
-        if (url) URL.revokeObjectURL(url)
-      })
   }
 
   const openImagePickerForInsert = (afterSelectedBlock = false) => {
@@ -2338,6 +2545,8 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
       if (!target.isConnected || !target.ownerDocument.body) return
       const previousHtml = serialiseBody(target.ownerDocument.body)
       target.src = url
+      target.removeAttribute('width')
+      target.removeAttribute('height')
       target.removeAttribute('data-preview-upload-id')
       target.removeAttribute('data-crop-source')
       target.removeAttribute('data-crop-rect')
@@ -2410,17 +2619,22 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
       return serialiseBody(clone)
     },
     replaceImageSource: (target, nextUrl) => {
+      ensureRenderedHtml()
       const body = iframeRef.current?.contentDocument?.body
       if (!body || target.imageIndex < 0) return null
       const image = body.querySelectorAll<HTMLImageElement>('img')[target.imageIndex]
       if (!image || image.getAttribute('src')?.trim() !== target.sourceUrl.trim()) return null
-      // Return the next document state without mutating the live iframe. The
-      // parent then updates `html`, which refreshes only this preview canvas
-      // through the normal external-update path.
       const clone = body.cloneNode(true) as HTMLElement
       const nextImage = clone.querySelectorAll<HTMLImageElement>('img')[target.imageIndex]
       if (!nextImage) return null
       nextImage.setAttribute('src', nextUrl)
+      nextImage.removeAttribute('width')
+      nextImage.removeAttribute('height')
+      nextImage.removeAttribute('srcset')
+      nextImage.removeAttribute('sizes')
+      nextImage.removeAttribute('data-crop-source')
+      nextImage.removeAttribute('data-crop-rect')
+      nextImage.removeAttribute('data-crop-rotation')
       nextImage.removeAttribute('data-preview-upload-id')
       return serialiseBody(clone)
     },
@@ -2460,8 +2674,13 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
       renderedHtmlRef.current = nextHtml
       onHtmlChangeRef.current(nextHtml)
       syncHeight()
-      openImageAction(result.image)
-      if (result.paragraph) onCaretTargetChangeRef.current(selectionContext(result.paragraph, body))
+      if (result.mode === 'replace') {
+        openImageAction(result.image)
+      } else if (result.paragraph) {
+        removeImageAction()
+        onCaretTargetChangeRef.current(selectionContext(result.paragraph, body))
+        onImageApplicationTargetChangeRef.current('caret')
+      }
       return result.mode
     },
     undo: () => restoreEditHistory('undo'),
@@ -2474,12 +2693,7 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
     const body = document?.body
     if (!document || !body) return false
     const fragment = document.createRange().createContextualFragment(clipboardHtml)
-    fragment.querySelectorAll('script, iframe, object, embed, link, meta').forEach((node) => node.remove())
-    fragment.querySelectorAll<HTMLElement>('*').forEach((element) => {
-      element.getAttributeNames().forEach((name) => {
-        if (name.toLowerCase().startsWith('on')) element.removeAttribute(name)
-      })
-    })
+    sanitizePastedFragment(fragment)
     const lastNode = fragment.lastChild
     if (!lastNode) return false
 
@@ -2510,6 +2724,8 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
   }
 
   const handleLoad = () => {
+    frameListenersCleanupRef.current?.()
+    frameListenersCleanupRef.current = null
     closeSvgImagePicker()
     resizeObserverRef.current?.disconnect()
     const document = iframeRef.current?.contentDocument
@@ -2673,6 +2889,10 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
         return
       }
       if (modeRef.current === 'edit') {
+        const anchor = target.closest('a[href]')
+        if (anchor && body.contains(anchor)) {
+          event.preventDefault()
+        }
         if (compactRef.current && mobileEditTargetRef.current === 'block') {
           const block = findEditableBlock(target, body)
           event.preventDefault()
@@ -2721,13 +2941,30 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
       if (selectedTarget) toggleSelection(selectedTarget, body)
     }
     const handlePointerOver = (event: PointerEvent) => {
-      if (modeRef.current !== 'edit' || compactRef.current) return
       const target = event.target && (event.target as Node).nodeType === 1 ? event.target as HTMLElement : null
-      if (!target || target.closest('[data-preview-image-action], [data-preview-block-handle], [data-preview-block-drop-indicator]')) return
+      if (!target) return
+      if (modeRef.current === 'select') {
+        const hoverTarget = selectionTarget(target, body)
+        if (selectHoveredNodeRef.current !== hoverTarget) {
+          selectHoveredNodeRef.current?.classList.remove('ai-select-hovered')
+          selectHoveredNodeRef.current = hoverTarget
+          hoverTarget?.classList.add('ai-select-hovered')
+        }
+        return
+      }
+      if (modeRef.current !== 'edit' || compactRef.current) return
+      if (target.closest('[data-preview-image-action], [data-preview-block-handle], [data-preview-block-drop-indicator]')) return
       const block = findEditableBlock(target, body)
       if (block) showBlockHandle(block)
     }
     const handlePointerOut = (event: PointerEvent) => {
+      if (modeRef.current === 'select') {
+        if (!event.relatedTarget) {
+          selectHoveredNodeRef.current?.classList.remove('ai-select-hovered')
+          selectHoveredNodeRef.current = null
+        }
+        return
+      }
       if (modeRef.current !== 'edit' || compactRef.current) return
       const related = event.relatedTarget && (event.relatedTarget as Node).nodeType === 1 ? event.relatedTarget as HTMLElement : null
       // An iframe reports relatedTarget=null when the pointer crosses its
@@ -2745,15 +2982,31 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
     const preventSelectionModeEdit = (event: Event) => {
       if (modeRef.current === 'select' || (compactRef.current && mobileEditTargetRef.current === 'block')) event.preventDefault()
     }
+    const handleCompositionStart = () => {
+      if (modeRef.current !== 'edit') return
+      imeComposingRef.current = true
+      imeBaselineHtmlRef.current = serialiseBodyForDraft(body)
+    }
+    const handleCompositionEnd = () => {
+      if (modeRef.current !== 'edit') return
+      imeComposingRef.current = false
+      const baseline = imeBaselineHtmlRef.current
+      imeBaselineHtmlRef.current = null
+      if (baseline !== null) recordEditChange(baseline, 800)
+      emitHtmlChange()
+    }
     const handleBeforeInput = (event: Event) => {
       if (modeRef.current === 'select' || (compactRef.current && mobileEditTargetRef.current === 'block')) {
         event.preventDefault()
         return
       }
-      if (modeRef.current !== 'edit') return
+      if (modeRef.current !== 'edit' || imeComposingRef.current) return
       const inputEvent = event as InputEvent
+      if (inputEvent.isComposing) return
       if (inputEvent.inputType === 'historyUndo' || inputEvent.inputType === 'historyRedo') return
-      pendingInputHistoryRef.current = serialiseBody(body)
+      if (pendingInputHistoryRef.current === null) {
+        pendingInputHistoryRef.current = serialiseBodyForDraft(body)
+      }
     }
     const handlePaste = (event: ClipboardEvent) => {
       if (modeRef.current === 'select' || (compactRef.current && mobileEditTargetRef.current === 'block')) {
@@ -2764,34 +3017,40 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
 
       const clipboardHtml = event.clipboardData?.getData('text/html') ?? ''
       const clipboardText = event.clipboardData?.getData('text/plain') ?? ''
-      if (clipboardHtml.trim()) {
-        event.preventDefault()
-        event.stopPropagation()
-        // Rich paste can put images in srcset or CSS background-image rather
-        // than img.src.  Mark every transferable form so it is immediately
-        // copied into article storage after the paste is saved.
-        pendingExternalImagePasteRef.current = pastedHtmlContainsTransferableImage(clipboardHtml)
-        if (!insertPastedHtml(clipboardHtml)) pendingExternalImagePasteRef.current = false
-        return
-      }
       const imageItem = Array.from(event.clipboardData?.items ?? []).find((item) => (
         item.kind === 'file' && ACCEPTED_IMAGE_TYPES.has(item.type.toLowerCase())
       ))
       const imageFile = imageItem?.getAsFile()
-      // When a source provides both rich HTML and an image item (Word and
-      // browser editors commonly do this), let the browser paste the complete
-      // fragment so text and formatting are not discarded. Handle the image
-      // item only for an image-only clipboard.
-      if (imageFile && !clipboardHtml.trim() && !clipboardText.trim()) {
+      const isOnlyBrokenFileImageHtml = Boolean(
+        imageFile
+        && clipboardHtml.trim()
+        && !clipboardText.trim()
+        && /file:\/\//i.test(clipboardHtml)
+        && !pastedHtmlContainsTransferableImage(clipboardHtml),
+      )
+      if (imageFile && (isOnlyBrokenFileImageHtml || (!clipboardHtml.trim() && !clipboardText.trim()))) {
         event.preventDefault()
         event.stopPropagation()
         void insertUploadedImage(imageFile, captureCaretRange())
+        return
+      }
+      if (clipboardHtml.trim()) {
+        event.preventDefault()
+        event.stopPropagation()
+        pendingExternalImagePasteRef.current = pastedHtmlContainsTransferableImage(clipboardHtml)
+        if (!insertPastedHtml(clipboardHtml)) pendingExternalImagePasteRef.current = false
         return
       }
     }
     const handleHistoryShortcut = (event: KeyboardEvent) => {
       if ((!event.ctrlKey && !event.metaKey) || event.altKey) return
       const key = event.key.toLowerCase()
+      if (key === 's') {
+        event.preventDefault()
+        event.stopPropagation()
+        onSaveShortcutRef.current?.()
+        return
+      }
       const direction = key === 'y' || (key === 'z' && event.shiftKey)
         ? 'redo'
         : key === 'z'
@@ -2802,10 +3061,43 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
       event.stopPropagation()
     }
     const handleBlockShortcut = (event: KeyboardEvent) => {
-      if (modeRef.current !== 'edit' || event.key !== 'Escape' || selectedBlocksRef.current.length === 0) return
+      if (event.key !== 'Escape') return
+      if (modeRef.current === 'select' && selectedNodesRef.current.length > 0) {
+        clearDomSelection()
+        onClearSelectionRef.current?.()
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
+      if (modeRef.current === 'edit' && activeImageRef.current) {
+        removeImageAction()
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
+      if (modeRef.current !== 'edit' || selectedBlocksRef.current.length === 0) return
       clearBlockSelection()
       event.preventDefault()
       event.stopPropagation()
+    }
+    const handleFrameDragOver = (event: DragEvent) => {
+      if (modeRef.current !== 'edit') return
+      if (Array.from(event.dataTransfer?.types ?? []).includes('Files')) {
+        event.preventDefault()
+      }
+    }
+    const handleFrameDrop = (event: DragEvent) => {
+      if (modeRef.current === 'select' || (compactRef.current && mobileEditTargetRef.current === 'block')) {
+        event.preventDefault()
+        return
+      }
+      if (modeRef.current !== 'edit') return
+      const droppedImages = Array.from(event.dataTransfer?.files ?? []).filter((f) => ACCEPTED_IMAGE_TYPES.has(f.type.toLowerCase()))
+      if (droppedImages.length > 0) {
+        event.preventDefault()
+        event.stopPropagation()
+        void insertUploadedImage(droppedImages[0], document.caretRangeFromPoint?.(event.clientX, event.clientY) ?? captureCaretRange())
+      }
     }
     const handleSelectAllShortcut = (event: KeyboardEvent) => {
       if (
@@ -2850,10 +3142,10 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
       event.stopPropagation()
     }
     const handleInput = () => {
-      if (modeRef.current !== 'edit') return
+      if (modeRef.current !== 'edit' || imeComposingRef.current) return
       const previousHtml = pendingInputHistoryRef.current
       pendingInputHistoryRef.current = null
-      if (previousHtml !== null) recordEditChange(previousHtml)
+      if (previousHtml !== null) recordEditChange(previousHtml, 800)
       emitHtmlChange()
     }
     const handleSelectionChange = () => {
@@ -2867,9 +3159,12 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
     body.addEventListener('touchcancel', clearTextSelectionGesture, true)
     body.addEventListener('pointerover', handlePointerOver, true)
     body.addEventListener('pointerout', handlePointerOut, true)
+    body.addEventListener('compositionstart', handleCompositionStart, true)
+    body.addEventListener('compositionend', handleCompositionEnd, true)
     body.addEventListener('beforeinput', handleBeforeInput, true)
     body.addEventListener('paste', handlePaste, true)
-    body.addEventListener('drop', preventSelectionModeEdit, true)
+    body.addEventListener('dragover', handleFrameDragOver, true)
+    body.addEventListener('drop', handleFrameDrop, true)
     body.addEventListener('keydown', handleHistoryShortcut, true)
     body.addEventListener('keydown', handleBlockShortcut, true)
     body.addEventListener('keydown', handleSelectAllShortcut, true)
@@ -2877,6 +3172,28 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
     body.addEventListener('keydown', preventSelectionModeEdit, true)
     body.addEventListener('input', handleInput)
     document.addEventListener('selectionchange', handleSelectionChange)
+    frameListenersCleanupRef.current = () => {
+      body.removeEventListener('click', handleClick, true)
+      body.removeEventListener('touchstart', handleTextSelectionTouchStart, true)
+      body.removeEventListener('touchmove', handleTextSelectionTouchMove, true)
+      body.removeEventListener('touchend', clearTextSelectionGesture, true)
+      body.removeEventListener('touchcancel', clearTextSelectionGesture, true)
+      body.removeEventListener('pointerover', handlePointerOver, true)
+      body.removeEventListener('pointerout', handlePointerOut, true)
+      body.removeEventListener('compositionstart', handleCompositionStart, true)
+      body.removeEventListener('compositionend', handleCompositionEnd, true)
+      body.removeEventListener('beforeinput', handleBeforeInput, true)
+      body.removeEventListener('paste', handlePaste, true)
+      body.removeEventListener('dragover', handleFrameDragOver, true)
+      body.removeEventListener('drop', handleFrameDrop, true)
+      body.removeEventListener('keydown', handleHistoryShortcut, true)
+      body.removeEventListener('keydown', handleBlockShortcut, true)
+      body.removeEventListener('keydown', handleSelectAllShortcut, true)
+      body.removeEventListener('keydown', handleDeleteShortcut, true)
+      body.removeEventListener('keydown', preventSelectionModeEdit, true)
+      body.removeEventListener('input', handleInput)
+      document.removeEventListener('selectionchange', handleSelectionChange)
+    }
     syncHeight()
     if (typeof ResizeObserver !== 'undefined') {
       const observer = new ResizeObserver(syncHeight)
@@ -2990,8 +3307,11 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
         <Tooltip title={textToolbarAlignment === MIXED_VALUE ? '对齐方式：混合' : '两端对齐'}>
           <Button aria-label="两端对齐" className={textToolbarAlignment === MIXED_VALUE ? 'preview-text-toolbar-mixed' : undefined} type={textToolbarAlignment === 'justify' ? 'primary' : 'default'} size="small" icon={<BarsOutlined />} onMouseDown={(event) => event.preventDefault()} onClick={() => applyBlockStyle('textAlign', 'justify')} />
         </Tooltip>
+        <Tooltip title="清除文字格式">
+          <Button aria-label="清除文字格式" size="small" icon={<ClearOutlined />} onMouseDown={(event) => event.preventDefault()} onClick={() => applyTextCommand('removeFormat')} />
+        </Tooltip>
       </div>
-      <div className="preview-text-toolbar-fields">
+      <div className="preview-text-toolbar-fields" onMouseDownCapture={preserveTextSelectionForFormatter}>
         <label className="preview-text-toolbar-field preview-text-toolbar-field-font">
           <span>字体</span>
           <Select aria-label="字体" className="preview-text-toolbar-font" size="small" value={textToolbarFontFamily} options={textToolbarFontOptions} onChange={(value) => { setTextToolbarFontFamily(value); applyTextCommand('fontName', value === SYSTEM_FONT_FAMILY ? 'sans-serif' : value) }} />
@@ -3037,6 +3357,56 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
       ref={shellRef}
       aria-busy={previewLoading}
     >
+      {mode === 'select' && selectedElements.length > 0 && (
+        <div className="preview-selection-count">
+          <span>已选 {selectedElements.length} / 12</span>
+          {collectSvgImageLayers(selectedNodesRef.current).length > 0 && (
+            <Button size="small" onClick={openSvgImagePicker}>展开选图</Button>
+          )}
+          <Button
+            size="small"
+            type="text"
+            icon={<CloseOutlined />}
+            onClick={() => {
+              clearDomSelection()
+              onClearSelection?.()
+            }}
+          >
+            清空
+          </Button>
+        </div>
+      )}
+      {!compact && active && mode === 'edit' && hasSelectedImageState && (
+        <div
+          className="preview-image-floating-toolbar"
+          role="toolbar"
+          aria-label="图片排版工具"
+          style={imageToolbarAnchor ? {
+            top: imageToolbarAnchor.top,
+            left: imageToolbarAnchor.left,
+            maxWidth: imageToolbarAnchor.maxWidth,
+          } : undefined}
+        >
+          <span style={{ fontSize: 12, color: 'var(--app-text-secondary)', marginRight: 4 }}>宽度</span>
+          {(['100%', '75%', '50%'] as const).map((w) => (
+            <Button
+              key={w}
+              size="small"
+              type="text"
+              onClick={() => applySelectedImageStyle((img) => { img.style.width = w; img.style.maxWidth = '100%'; img.style.height = 'auto' })}
+            >
+              {w}
+            </Button>
+          ))}
+          <Tooltip title="左对齐"><Button size="small" type="text" icon={<AlignLeftOutlined />} onClick={() => applySelectedImageStyle((img) => { img.style.display = 'block'; img.style.marginLeft = '0'; img.style.marginRight = 'auto' })} /></Tooltip>
+          <Tooltip title="居中"><Button size="small" type="text" icon={<AlignCenterOutlined />} onClick={() => applySelectedImageStyle((img) => { img.style.display = 'block'; img.style.marginLeft = 'auto'; img.style.marginRight = 'auto' })} /></Tooltip>
+          <Tooltip title="右对齐"><Button size="small" type="text" icon={<AlignRightOutlined />} onClick={() => applySelectedImageStyle((img) => { img.style.display = 'block'; img.style.marginLeft = 'auto'; img.style.marginRight = '0' })} /></Tooltip>
+          <Tooltip title="圆角 8px"><Button size="small" type="text" onClick={() => applySelectedImageStyle((img) => { img.style.borderRadius = img.style.borderRadius === '8px' ? '0px' : '8px' })}>圆角</Button></Tooltip>
+          <Button size="small" type="text" onClick={openImagePickerForReplacement}>替换</Button>
+          <Button size="small" type="text" onClick={() => { if (activeImageRef.current) openImageCrop(activeImageRef.current) }}>裁剪</Button>
+          <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => { if (activeImageRef.current) deleteImage(activeImageRef.current) }} />
+        </div>
+      )}
       <div
         className={`preview-device${darkMode ? ' preview-device-dark-mode' : ''}`}
         style={{ height: displayedPreviewHeight }}
@@ -3044,14 +3414,6 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
           if (modeRef.current === 'edit' && !compactRef.current) removeBlockHandle()
         }}
       >
-        {mode === 'select' && selectedElements.length > 0 && (
-          <div className="preview-selection-count">
-            已选 {selectedElements.length}
-            {collectSvgImageLayers(selectedNodesRef.current).length > 0 && (
-              <Button size="small" onClick={openSvgImagePicker}>展开选图</Button>
-            )}
-          </div>
-        )}
         <iframe
           ref={iframeRef}
           title="排版预览"
@@ -3089,6 +3451,7 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
           <span className="preview-block-toolbar-count">{blockSelectionCount} 块</span>
           <div className="preview-block-toolbar-actions">
             {blockSvgImageCount > 0 && <Button aria-label="展开选图" type="primary" size="small" icon={<PictureOutlined />} onClick={openSvgImagePicker}>展开选图</Button>}
+            <Tooltip title="选中外层容器"><Button aria-label="选中外层容器" type="text" size="small" onClick={selectParentEditableBlock}>外层</Button></Tooltip>
             <Tooltip title="上移"><Button aria-label="上移块" type="text" size="small" icon={<ArrowUpOutlined />} disabled={!canReorderSelectedBlocks} onClick={() => moveSelectedBlocks('up')} /></Tooltip>
             <Tooltip title="下移"><Button aria-label="下移块" type="text" size="small" icon={<ArrowDownOutlined />} disabled={!canReorderSelectedBlocks} onClick={() => moveSelectedBlocks('down')} /></Tooltip>
             <Tooltip title="复制"><Button aria-label="复制块" type="text" size="small" icon={<CopyOutlined />} onClick={duplicateSelectedBlocks} /></Tooltip>
@@ -3096,8 +3459,8 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
             <Tooltip title="在上方插入段落"><Button aria-label="在上方插入段落" className="preview-block-toolbar-insert" type="text" size="small" icon={<PlusOutlined />} disabled={!canReorderSelectedBlocks} onClick={() => insertAdjacentParagraph('before')}>上方</Button></Tooltip>
             <Tooltip title="在下方插入段落"><Button aria-label="在下方插入段落" className="preview-block-toolbar-insert" type="text" size="small" icon={<PlusOutlined />} disabled={!canReorderSelectedBlocks} onClick={() => insertAdjacentParagraph('after')}>下方</Button></Tooltip>
             <Tooltip title="在选块后插入图片"><Button aria-label="在选块后插入图片" type="text" size="small" icon={<PictureOutlined />} onClick={() => openImagePickerForInsert(true)} /></Tooltip>
-            <Tooltip title="撤销"><Button aria-label="撤销块操作" type="text" size="small" icon={<UndoOutlined />} onClick={() => restoreEditHistory('undo')} /></Tooltip>
-            <Tooltip title="重做"><Button aria-label="重做块操作" type="text" size="small" icon={<RedoOutlined />} onClick={() => restoreEditHistory('redo')} /></Tooltip>
+            <Tooltip title="撤销"><Button aria-label="撤销块操作" type="text" size="small" icon={<UndoOutlined />} disabled={!canUndoState} onClick={() => restoreEditHistory('undo')} /></Tooltip>
+            <Tooltip title="重做"><Button aria-label="重做块操作" type="text" size="small" icon={<RedoOutlined />} disabled={!canRedoState} onClick={() => restoreEditHistory('redo')} /></Tooltip>
             <Popover title="块样式" trigger="click" placement="bottom" content={blockStyleContent}>
               <Tooltip title="块样式"><Button aria-label="编辑块样式" type="text" size="small" icon={<BgColorsOutlined />} /></Tooltip>
             </Popover>
@@ -3136,10 +3499,10 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
                 <Button aria-label="插入图片" icon={<PictureOutlined />} onPointerDown={preserveMobileTextSelection} onClick={() => openImagePickerForInsert()} />
               </Tooltip>
               <Tooltip title="撤销">
-                <Button aria-label="撤销" icon={<UndoOutlined />} disabled={editUndoStackRef.current.length === 0} onClick={() => restoreEditHistory('undo')} />
+                <Button aria-label="撤销" icon={<UndoOutlined />} disabled={!canUndoState} onClick={() => restoreEditHistory('undo')} />
               </Tooltip>
               <Tooltip title="重做">
-                <Button aria-label="重做" icon={<RedoOutlined />} disabled={editRedoStackRef.current.length === 0} onClick={() => restoreEditHistory('redo')} />
+                <Button aria-label="重做" icon={<RedoOutlined />} disabled={!canRedoState} onClick={() => restoreEditHistory('redo')} />
               </Tooltip>
             </div>
           ) : (
@@ -3186,8 +3549,8 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
               <Button icon={<PictureOutlined />} onClick={() => openImagePickerForInsert(true)}>在选块后插入图片</Button>
               <Button icon={<RobotOutlined />} type="primary" onClick={attachSelectedBlocksToAi}>交给 AI</Button>
               <Button icon={<StarOutlined />} onClick={collectSelectedBlocks}>收藏到组件库</Button>
-              <Button icon={<UndoOutlined />} disabled={editUndoStackRef.current.length === 0} onClick={() => restoreEditHistory('undo')}>撤销</Button>
-              <Button icon={<RedoOutlined />} disabled={editRedoStackRef.current.length === 0} onClick={() => restoreEditHistory('redo')}>重做</Button>
+              <Button icon={<UndoOutlined />} disabled={!canUndoState} onClick={() => restoreEditHistory('undo')}>撤销</Button>
+              <Button icon={<RedoOutlined />} disabled={!canRedoState} onClick={() => restoreEditHistory('redo')}>重做</Button>
             </div>
           )}
           {mobileEditorPanel === 'image-actions' && (
@@ -3300,4 +3663,4 @@ const PreviewFrame = forwardRef<PreviewFrameHandle, PreviewFrameProps>(function 
   )
 })
 
-export default PreviewFrame
+export default memo(PreviewFrame)

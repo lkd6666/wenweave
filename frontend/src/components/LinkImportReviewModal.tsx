@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Input, Modal, Spin, Tag } from 'antd'
+import { Alert, Button, Input, Modal, Space, Spin, Tag } from 'antd'
 import { LinkOutlined, PictureOutlined } from '@ant-design/icons'
 import type { WebArticleImportPreview } from '../api/documents'
 import { frameDocumentWithNewWindowLinks, SANDBOX_ALLOW_NEW_WINDOW } from '../utils/frameLinks'
@@ -48,7 +48,11 @@ export default function LinkImportReviewModal({
 
   const captureBusy = ['opening', 'awaiting_verification', 'capturing', 'uploading'].includes(captureState)
   const busy = loading || importing || captureBusy
-  const requestPreview = () => onPreview(url.trim())
+  const requestPreview = () => {
+    const trimmed = url.trim()
+    if (!trimmed || busy) return
+    onPreview(trimmed)
+  }
 
   return (
     <Modal
@@ -56,32 +60,41 @@ export default function LinkImportReviewModal({
       open={open}
       width={1060}
       className="import-review-modal link-import-review-modal"
-      destroyOnClose
+      destroyOnHidden
+      mask={{ closable: !loading && !importing }}
       onCancel={loading || importing ? undefined : onClose}
       footer={(
         <div className="link-import-review-actions">
           <Button disabled={loading || importing} onClick={onClose}>取消</Button>
-          <Button loading={loading} disabled={!url.trim() || importing || captureBusy} onClick={requestPreview}>
-            {preview ? '重新抓取' : '抓取文章'}
-          </Button>
           <Button type="primary" loading={importing} disabled={!preview || loading} onClick={onConfirm}>
             确认导入
           </Button>
         </div>
       )}
     >
-      <Input
-        value={url}
-        autoFocus
-        disabled={busy}
-        prefix={<LinkOutlined />}
-        placeholder="粘贴公开 HTTPS 文章链接"
-        onChange={(event) => {
-          setUrl(event.target.value)
-          onUrlChange()
-        }}
-        onPressEnter={requestPreview}
-      />
+      <Space.Compact style={{ width: '100%' }}>
+        <Input
+          value={url}
+          autoFocus
+          allowClear
+          disabled={busy}
+          prefix={<LinkOutlined />}
+          placeholder="粘贴公开 HTTPS 文章链接"
+          onChange={(event) => {
+            setUrl(event.target.value)
+            onUrlChange()
+          }}
+          onPressEnter={requestPreview}
+        />
+        <Button
+          type={preview ? 'default' : 'primary'}
+          loading={loading}
+          disabled={!url.trim() || importing || captureBusy}
+          onClick={requestPreview}
+        >
+          {preview ? '重新抓取' : '抓取文章'}
+        </Button>
+      </Space.Compact>
       {loading && <div className="import-preview-loading"><Spin description="正在抓取文章与正文图片…" /></div>}
       {error && !loading && <FriendlyErrorAlert style={{ marginTop: 16 }} error={error} context="import" title="链接导入失败" />}
       {wechatFallback && !loading && (
@@ -92,6 +105,11 @@ export default function LinkImportReviewModal({
           purpose="web_article_import"
           onDetect={onDetectExtension}
           onStart={onStartCapture}
+          onCancel={() => {
+            onUrlChange()
+            const trimmed = url.trim()
+            if (trimmed) onPreview(trimmed)
+          }}
         />
       )}
       {preview && !loading && (
@@ -131,7 +149,7 @@ export default function LinkImportReviewModal({
             </section>
           )}
           {preview.warnings.map((warning) => (
-            <Alert key={warning} style={{ marginBottom: 12 }} type="warning" showIcon message={warning} />
+            <Alert key={warning} style={{ marginBottom: 12 }} type="warning" showIcon title={warning} />
           ))}
           <div className="import-review-frame">
             <iframe

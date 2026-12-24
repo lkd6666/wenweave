@@ -66,16 +66,17 @@ function removeAssets(state: CaptureDraftState, initiallyFailed: Set<string>): S
   // A failed URL invalidates its CSS declaration, but other uses of the same
   // image elsewhere in the article remain intact.
   for (const record of state.assets) {
-    if (!record.isCover && !isRecordStillReferenced(record)) failed.add(record.assetId)
+    if (!record.isCover && !isRecordStillReferenced(state.root, record)) failed.add(record.assetId)
   }
   return failed
 }
 
-function isRecordStillReferenced(record: AssetRecord): boolean {
+function isRecordStillReferenced(root: HTMLElement, record: AssetRecord): boolean {
   for (const element of record.imageElements) {
-    if (element.parentNode) return true
+    if (root.contains(element)) return true
   }
   for (const [element, properties] of record.styleElements) {
+    if (!root.contains(element)) continue
     for (const property of properties) {
       if (element.style.getPropertyValue(property).includes(`layout-capture://${record.assetId}`)) return true
     }
@@ -223,9 +224,7 @@ export function createCaptureDraft(
   const overLimit = new Set(assets.slice(MAX_CAPTURE_ASSETS).map((asset) => asset.assetId))
   const removed = removeAssets(state, overLimit)
   state.omittedAssetCount += removed.size
-  const activeAssets = assets.filter((asset) => (
-    !removed.has(asset.assetId) && (asset.isCover || isRecordStillReferenced(asset))
-  ))
+  const activeAssets = assets.filter((asset) => !removed.has(asset.assetId))
   state.assets = activeAssets
   if (coverAssetId && !activeAssets.some((asset) => asset.assetId === coverAssetId)) state.coverAssetId = null
 
@@ -246,9 +245,7 @@ export function finalizeCaptureDraft(draftId: string, failedAssetIds: string[]):
   const knownIds = new Set(state.assets.map((asset) => asset.assetId))
   const requestedFailures = new Set(failedAssetIds.filter((assetId) => knownIds.has(assetId)))
   const removed = removeAssets(state, requestedFailures)
-  const activeAssets = state.assets.filter((asset) => (
-    !removed.has(asset.assetId) && (asset.isCover || isRecordStillReferenced(asset))
-  ))
+  const activeAssets = state.assets.filter((asset) => !removed.has(asset.assetId))
   const omittedBodyAssets = Array.from(removed).filter((assetId) => {
     const asset = state.assets.find((candidate) => candidate.assetId === assetId)
     return Boolean(asset && (asset.imageElements.size > 0 || asset.styleElements.size > 0))

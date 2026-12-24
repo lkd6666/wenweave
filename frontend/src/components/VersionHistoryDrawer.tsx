@@ -1,17 +1,22 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type Ref } from 'react'
 import { formatBeijingTime } from '../utils/beijingTime'
-import { Button, Checkbox, Drawer, Empty, Form, Grid, Input, List, Modal, Popconfirm, Radio, Select, Spin, Tag, Tooltip, Typography, message } from 'antd'
+import { Alert, Button, Checkbox, Drawer, Empty, Form, Grid, Input, List, Modal, Popconfirm, Radio, Segmented, Select, Spin, Tag, Tooltip, Typography } from 'antd'
 import { FriendlyErrorAlert } from './FriendlyErrorAlert'
-import { ArrowLeftOutlined, CopyOutlined, EyeOutlined, HistoryOutlined, RollbackOutlined, SwapOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, CopyOutlined, HistoryOutlined, RollbackOutlined, SwapOutlined } from '@ant-design/icons'
 import { documentGroupsApi } from '../api/documentGroups'
 import { documentsApi } from '../api/documents'
 import type { DocumentVersionCopyPayload } from '../api/documents'
 import { ApiError } from '../api/client'
 import { useOperationScope } from '../hooks/useOperationScope'
+import { appMessage } from '../theme/appFeedback'
 import type { DocumentDetail, DocumentGroup, DocumentVersionDetail, DocumentVersionSource, DocumentVersionSummary, VisibilitySettings, VisibilityTargets } from '../types'
 import { frameDocumentWithNewWindowLinks, SANDBOX_SAME_ORIGIN_ALLOW_NEW_WINDOW } from '../utils/frameLinks'
+import './ResourcePanelsPolish.css'
 
 const { Text, Title } = Typography
+
+const VERSION_CACHE_LIMIT = 20
+const MAX_LCS_CELLS = 1_200_000
 
 interface VersionHistoryDrawerProps {
   documentId: number
@@ -61,6 +66,147 @@ function copyTitle(version: DocumentVersionSummary): string {
 }
 
 type ComparisonSide = 'left' | 'right'
+type ComparisonViewMode = 'visual' | 'diff'
+
+export interface VersionDiffLine {
+  kind: 'same' | 'add' | 'del'
+  text: string
+}
+
+const BLOCK_TAGS = new Set([
+  'ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'DD', 'DIV', 'DL', 'DT',
+  'FIGCAPTION', 'FIGURE', 'FOOTER', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+  'HEADER', 'HR', 'LI', 'MAIN', 'NAV', 'OL', 'P', 'PRE', 'SECTION', 'TABLE', 'TR', 'UL',
+])
+
+export function extractVersionReadableLines(html: string): string[] {
+  const content = html.trim()
+  if (!content) return []
+  if (typeof DOMParser === 'undefined') {
+    return content
+      .replace(/<(?:br|\/p|\/div|\/section|\/li|\/h[1-6]|\/tr|\/blockquote)[^>]*>/gi, '\n')
+      .replace(/<[^>]+>/g, '')
+      .split('\n')
+      .map((line) => line.replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+  }
+  const doc = new DOMParser().parseFromString(content, 'text/html')
+  doc.querySelectorAll('script, style, noscript').forEach((node) => node.remove())
+  const lines: string[] = []
+  let buffer = ''
+  const flush = () => {
+    const normalized = buffer.replace(/\s+/g, ' ').trim()
+    if (normalized) lines.push(normalized)
+    buffer = ''
+  }
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      buffer += node.textContent ?? ''
+      return
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return
+    const element = node as Element
+    const tag = element.tagName.toUpperCase()
+    if (tag === 'BR') {
+      flush()
+      return
+    }
+    const isBlock = BLOCK_TAGS.has(tag)
+    if (isBlock) flush()
+    for (const child of Array.from(element.childNodes)) walk(child)
+    if (isBlock) flush()
+  }
+  if (doc.body) walk(doc.body)
+  flush()
+  return lines
+}
+
+export function computeVersionLineDiff(oldLines: string[], newLines: string[]): VersionDiffLine[] {
+  const n = oldLines.length
+  const m = newLines.length
+  if (n === 0 && m === 0) return []
+  if (n === 0) return newLines.map((text) => ({ kind: 'add', text }))
+  if (m === 0) return oldLines.map((text) => ({ kind: 'del', text }))
+
+  // Trim shared prefix and suffix to keep DP matrix tiny on typical edits
+  let prefix = 0
+  while (prefix < n && prefix < m && oldLines[prefix] === newLines[prefix]) prefix += 1
+  let suffix = 0
+  while (
+    suffix < n - prefix
+    && suffix < m - prefix
+    && oldLines[n - 1 - suffix] === newLines[m - 1 - suffix]
+  ) {
+    suffix += 1
+  }
+
+  const head: VersionDiffLine[] = oldLines.slice(0, prefix).map((text) => ({ kind: 'same', text }))
+  const tail: VersionDiffLine[] = oldLines.slice(n - suffix).map((text) => ({ kind: 'same', text }))
+  const a = oldLines.slice(prefix, n - suffix)
+  const b = newLines.slice(prefix, m - suffix)
+
+  if (a.length === 0 && b.length === 0) return [...head, ...tail]
+  if (a.length === 0) return [...head, ...b.map((text) => ({ kind: 'add' as const, text })), ...tail]
+  if (b.length === 0) return [...head, ...a.map((text) => ({ kind: 'del' as const, text })), ...tail]
+
+  // Fallback for huge diffs so the UI never freezes
+  if (a.length * b.length > MAX_LCS_CELLS) {
+    return [
+      ...head,
+      ...a.map((text) => ({ kind: 'del' as const, text })),
+      ...b.map((text) => ({ kind: 'add' as const, text })),
+      ...tail,
+    ]
+  }
+
+  const rows = a.length + 1
+  const cols = b.length + 1
+  const dp = new Uint32Array(rows * cols)
+  for (let i = a.length - 1; i >= 0; i -= 1) {
+    const rowOffset = i * cols
+    const nextRowOffset = (i + 1) * cols
+    for (let j = b.length - 1; j >= 0; j -= 1) {
+      if (a[i] === b[j]) {
+        dp[rowOffset + j] = dp[nextRowOffset + j + 1] + 1
+      } else {
+        const down = dp[nextRowOffset + j]
+        const right = dp[rowOffset + j + 1]
+        dp[rowOffset + j] = down >= right ? down : right
+      }
+    }
+  }
+
+  const middle: VersionDiffLine[] = []
+  let i = 0
+  let j = 0
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      middle.push({ kind: 'same', text: a[i] })
+      i += 1
+      j += 1
+    } else if (dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)]) {
+      middle.push({ kind: 'del', text: a[i] })
+      i += 1
+    } else {
+      middle.push({ kind: 'add', text: b[j] })
+      j += 1
+    }
+  }
+  while (i < a.length) {
+    middle.push({ kind: 'del', text: a[i] })
+    i += 1
+  }
+  while (j < b.length) {
+    middle.push({ kind: 'add', text: b[j] })
+    j += 1
+  }
+
+  return [...head, ...middle, ...tail]
+}
+
+function countReadableChars(lines: string[]): number {
+  return lines.reduce((sum, line) => sum + line.replace(/\s+/g, '').length, 0)
+}
 
 function getFrameScrollElement(frame: HTMLIFrameElement | null): HTMLElement | null {
   const document = frame?.contentDocument
@@ -129,12 +275,15 @@ function VersionComparisonModal({
   const [rightVersionId, setRightVersionId] = useState<number | null>(null)
   const [leftVersion, setLeftVersion] = useState<DocumentVersionDetail | null>(null)
   const [rightVersion, setRightVersion] = useState<DocumentVersionDetail | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-  const [syncScroll, setSyncScroll] = useState(false)
+  const [leftLoading, setLeftLoading] = useState(false)
+  const [rightLoading, setRightLoading] = useState(false)
+  const [leftError, setLeftError] = useState('')
+  const [rightError, setRightError] = useState('')
+  const [syncScroll, setSyncScroll] = useState(true)
+  const [viewMode, setViewMode] = useState<ComparisonViewMode>('visual')
   const leftFrameRef = useRef<HTMLIFrameElement>(null)
   const rightFrameRef = useRef<HTMLIFrameElement>(null)
-  const syncScrollRef = useRef(false)
+  const syncScrollRef = useRef(true)
   const scrollCleanupRef = useRef<Record<ComparisonSide, (() => void) | null>>({ left: null, right: null })
   const syncLockRef = useRef<ComparisonSide | null>(null)
   const clearSyncLockFrameRef = useRef<number | null>(null)
@@ -143,30 +292,59 @@ function VersionComparisonModal({
     if (!open) return
     setLeftVersionId(initialLeftId)
     setRightVersionId(initialRightId)
-    setSyncScroll(false)
+    setSyncScroll(true)
+    setViewMode('visual')
+    setLeftError('')
+    setRightError('')
   }, [initialLeftId, initialRightId, open])
 
+  // 独立加载左侧版本，单侧切换不清空右侧
   useEffect(() => {
-    if (!open || leftVersionId === null || rightVersionId === null || leftVersionId === rightVersionId) return
+    if (!open || leftVersionId === null) return
+    if (leftVersion?.id === leftVersionId) {
+      setLeftLoading(false)
+      setLeftError('')
+      return
+    }
     let active = true
-    setLoading(true)
-    setError('')
-    setLeftVersion(null)
-    setRightVersion(null)
-    void Promise.all([loadVersion(leftVersionId), loadVersion(rightVersionId)])
-      .then(([left, right]) => {
-        if (!active) return
-        setLeftVersion(left)
-        setRightVersion(right)
+    setLeftLoading(true)
+    setLeftError('')
+    void loadVersion(leftVersionId)
+      .then((detail) => {
+        if (active) setLeftVersion(detail)
       })
       .catch((err) => {
-        if (active) setError(err instanceof ApiError ? String(err.detail) : '加载比较版本失败')
+        if (active) setLeftError(err instanceof ApiError ? String(err.detail) : '加载左侧版本失败')
       })
       .finally(() => {
-        if (active) setLoading(false)
+        if (active) setLeftLoading(false)
       })
     return () => { active = false }
-  }, [leftVersionId, loadVersion, open, rightVersionId])
+  }, [leftVersion?.id, leftVersionId, loadVersion, open])
+
+  // 独立加载右侧版本，单侧切换不清空左侧
+  useEffect(() => {
+    if (!open || rightVersionId === null) return
+    if (rightVersion?.id === rightVersionId) {
+      setRightLoading(false)
+      setRightError('')
+      return
+    }
+    let active = true
+    setRightLoading(true)
+    setRightError('')
+    void loadVersion(rightVersionId)
+      .then((detail) => {
+        if (active) setRightVersion(detail)
+      })
+      .catch((err) => {
+        if (active) setRightError(err instanceof ApiError ? String(err.detail) : '加载右侧版本失败')
+      })
+      .finally(() => {
+        if (active) setRightLoading(false)
+      })
+    return () => { active = false }
+  }, [loadVersion, open, rightVersion?.id, rightVersionId])
 
   const cleanupFrameScroll = useCallback((side: ComparisonSide) => {
     scrollCleanupRef.current[side]?.()
@@ -224,8 +402,8 @@ function VersionComparisonModal({
   }, [cleanupFrameScroll])
 
   useEffect(() => {
-    syncScrollRef.current = syncScroll
-    if (!open || !syncScroll) {
+    syncScrollRef.current = syncScroll && viewMode === 'visual'
+    if (!open || !syncScroll || viewMode !== 'visual') {
       cleanupAllFrameScroll()
       return
     }
@@ -233,7 +411,7 @@ function VersionComparisonModal({
     bindFrameScroll('left')
     bindFrameScroll('right')
     return cleanupAllFrameScroll
-  }, [bindFrameScroll, cleanupAllFrameScroll, leftVersion?.id, open, rightVersion?.id, syncScroll])
+  }, [bindFrameScroll, cleanupAllFrameScroll, leftVersion?.id, open, rightVersion?.id, syncScroll, viewMode])
 
   const options = versions.map((version) => ({ value: version.id, label: versionOptionLabel(version) }))
   const chooseLeft = (versionId: number) => {
@@ -244,6 +422,37 @@ function VersionComparisonModal({
     setRightVersionId(versionId)
     if (versionId === leftVersionId) setLeftVersionId(versions.find((version) => version.id !== versionId)?.id ?? null)
   }
+  const swapSides = () => {
+    const nextLeftId = rightVersionId
+    const nextRightId = leftVersionId
+    const nextLeftDetail = rightVersion
+    const nextRightDetail = leftVersion
+    setLeftVersionId(nextLeftId)
+    setRightVersionId(nextRightId)
+    setLeftVersion(nextLeftDetail)
+    setRightVersion(nextRightDetail)
+    setLeftError(rightError)
+    setRightError(leftError)
+  }
+
+  const diffComputation = useMemo(() => {
+    if (viewMode !== 'diff' || !leftVersion || !rightVersion) return null
+    const oldLines = extractVersionReadableLines(leftVersion.html)
+    const newLines = extractVersionReadableLines(rightVersion.html)
+    const lines = computeVersionLineDiff(oldLines, newLines)
+    const oldChars = countReadableChars(oldLines)
+    const newChars = countReadableChars(newLines)
+    const charDelta = newChars - oldChars
+    let addedLines = 0
+    let removedLines = 0
+    for (const line of lines) {
+      if (line.kind === 'add') addedLines += 1
+      else if (line.kind === 'del') removedLines += 1
+    }
+    return { lines, oldChars, newChars, charDelta, addedLines, removedLines }
+  }, [leftVersion, rightVersion, viewMode])
+
+  const hasDiffError = leftError || rightError
 
   return (
     <Modal
@@ -255,57 +464,112 @@ function VersionComparisonModal({
       className="version-comparison-modal"
       destroyOnHidden
     >
-      <div className="version-comparison-selectors">
+      <div className="version-comparison-selectors version-comparison-selectors-with-swap">
         <label>
-          <span>左侧版本</span>
+          <span>左侧版本（旧）</span>
           <Select value={leftVersionId ?? undefined} options={options.map((option) => ({ ...option, disabled: option.value === rightVersionId }))} onChange={chooseLeft} />
         </label>
+        <Tooltip title="互换左右版本">
+          <Button aria-label="互换左右版本" icon={<SwapOutlined />} onClick={swapSides} />
+        </Tooltip>
         <label>
-          <span>右侧版本</span>
+          <span>右侧版本（新）</span>
           <Select value={rightVersionId ?? undefined} options={options.map((option) => ({ ...option, disabled: option.value === leftVersionId }))} onChange={chooseRight} />
         </label>
       </div>
-      <div className="version-comparison-controls">
-        <Checkbox checked={syncScroll} onChange={(event) => setSyncScroll(event.target.checked)}>
-          同步滚动
-        </Checkbox>
+      <div className="version-comparison-controls-bar">
+        <Segmented<ComparisonViewMode>
+          size="small"
+          value={viewMode}
+          onChange={setViewMode}
+          options={[
+            { label: '排版并排', value: 'visual' },
+            { label: '文本差异 Diff', value: 'diff' },
+          ]}
+        />
+        {viewMode === 'visual' && (
+          <Checkbox checked={syncScroll} onChange={(event) => setSyncScroll(event.target.checked)}>
+            同步滚动
+          </Checkbox>
+        )}
       </div>
-      {loading ? (
-        <div className="version-history-loading"><Spin description="正在加载比较版本…" /></div>
-      ) : error ? (
-        <FriendlyErrorAlert error={error} title="版本历史加载失败" />
-      ) : leftVersion && rightVersion ? (
+      {viewMode === 'visual' ? (
         <div className="version-comparison-layout">
-          <section className="version-comparison-pane" aria-label={`版本 v${leftVersion.version_number}`}>
-            <div className="version-comparison-heading">
-              <strong>v{leftVersion.version_number}</strong>
-              <Text type="secondary">{leftVersion.title}</Text>
-            </div>
-            <div className="version-html-preview">
-              <VersionPreview
-                versionId={leftVersion.id}
-                versionNumber={leftVersion.version_number}
-                html={leftVersion.html}
-                iframeRef={leftFrameRef}
-                onLoad={() => bindFrameScroll('left')}
-              />
-            </div>
+          <section className="version-comparison-pane" aria-label={leftVersion ? `版本 v${leftVersion.version_number}` : '左侧版本'}>
+            {leftLoading ? (
+              <div className="version-history-loading"><Spin description="正在加载左侧版本…" /></div>
+            ) : leftError ? (
+              <FriendlyErrorAlert error={leftError} title="左侧版本加载失败" />
+            ) : leftVersion ? (
+              <>
+                <div className="version-comparison-heading">
+                  <strong>v{leftVersion.version_number}</strong>
+                  <Text type="secondary">{leftVersion.title}</Text>
+                </div>
+                <div className="version-html-preview">
+                  <VersionPreview
+                    versionId={leftVersion.id}
+                    versionNumber={leftVersion.version_number}
+                    html={leftVersion.html}
+                    iframeRef={leftFrameRef}
+                    onLoad={() => bindFrameScroll('left')}
+                  />
+                </div>
+              </>
+            ) : null}
           </section>
-          <section className="version-comparison-pane" aria-label={`版本 v${rightVersion.version_number}`}>
-            <div className="version-comparison-heading">
-              <strong>v{rightVersion.version_number}</strong>
-              <Text type="secondary">{rightVersion.title}</Text>
-            </div>
-            <div className="version-html-preview">
-              <VersionPreview
-                versionId={rightVersion.id}
-                versionNumber={rightVersion.version_number}
-                html={rightVersion.html}
-                iframeRef={rightFrameRef}
-                onLoad={() => bindFrameScroll('right')}
-              />
-            </div>
+          <section className="version-comparison-pane" aria-label={rightVersion ? `版本 v${rightVersion.version_number}` : '右侧版本'}>
+            {rightLoading ? (
+              <div className="version-history-loading"><Spin description="正在加载右侧版本…" /></div>
+            ) : rightError ? (
+              <FriendlyErrorAlert error={rightError} title="右侧版本加载失败" />
+            ) : rightVersion ? (
+              <>
+                <div className="version-comparison-heading">
+                  <strong>v{rightVersion.version_number}</strong>
+                  <Text type="secondary">{rightVersion.title}</Text>
+                </div>
+                <div className="version-html-preview">
+                  <VersionPreview
+                    versionId={rightVersion.id}
+                    versionNumber={rightVersion.version_number}
+                    html={rightVersion.html}
+                    iframeRef={rightFrameRef}
+                    onLoad={() => bindFrameScroll('right')}
+                  />
+                </div>
+              </>
+            ) : null}
           </section>
+        </div>
+      ) : leftLoading || rightLoading ? (
+        <div className="version-history-loading"><Spin description="正在计算文本差异…" /></div>
+      ) : hasDiffError ? (
+        <FriendlyErrorAlert error={hasDiffError} title="版本差异加载失败" />
+      ) : diffComputation && leftVersion && rightVersion ? (
+        <div>
+          <div className="version-diff-summary">
+            <Tag>v{leftVersion.version_number}：{diffComputation.oldChars} 字</Tag>
+            <Tag>v{rightVersion.version_number}：{diffComputation.newChars} 字</Tag>
+            <Tag color={diffComputation.charDelta > 0 ? 'green' : diffComputation.charDelta < 0 ? 'red' : 'default'}>
+              字数变化：{diffComputation.charDelta > 0 ? `+${diffComputation.charDelta}` : diffComputation.charDelta} 字
+            </Tag>
+            <Tag color="green">+{diffComputation.addedLines} 行</Tag>
+            <Tag color="red">-{diffComputation.removedLines} 行</Tag>
+          </div>
+          <div className="version-diff-panel" aria-label="文本差异视图">
+            {diffComputation.addedLines === 0 && diffComputation.removedLines === 0 ? (
+              <div className="version-diff-empty">两版纯文本内容一致（可能仅调整了排版样式、布局或图片）。</div>
+            ) : diffComputation.lines.map((line, index) => (
+              <div
+                key={`${line.kind}-${index}`}
+                className={`version-diff-line ${line.kind === 'add' ? 'is-add' : line.kind === 'del' ? 'is-del' : 'is-same'}`}
+              >
+                {line.kind === 'add' ? '+ ' : line.kind === 'del' ? '- ' : '  '}
+                {line.text}
+              </div>
+            ))}
+          </div>
         </div>
       ) : null}
     </Modal>
@@ -356,7 +620,7 @@ function VersionCopyModal({
         setGroupId((current) => current !== null && !nextGroups.some((group) => group.id === current) ? null : current)
       })
       .catch((err) => {
-        if (!cancelled) message.error(err instanceof ApiError ? String(err.detail) : '加载目标文章设置失败')
+        if (!cancelled) appMessage.error(err instanceof ApiError ? String(err.detail) : '加载目标文章设置失败')
       })
       .finally(() => {
         if (!cancelled) setOptionsLoading(false)
@@ -367,7 +631,7 @@ function VersionCopyModal({
   const create = async () => {
     const normalizedTitle = title.trim()
     if (!normalizedTitle) {
-      message.error('请输入文章标题')
+      appMessage.error('请输入文章标题')
       return
     }
     await onCreate({
@@ -499,7 +763,7 @@ export default function VersionHistoryDrawer({
       })
     } catch (err) {
       if (!ownsRequest()) return
-      message.error(err instanceof ApiError ? String(err.detail) : '加载版本历史失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载版本历史失败')
     } finally {
       if (ownsRequest()) setLoading(false)
     }
@@ -507,11 +771,21 @@ export default function VersionHistoryDrawer({
 
   const loadVersionDetail = useCallback(async (versionId: number) => {
     if (!documentId) throw new Error('文档不存在')
-    const cached = versionCacheRef.current.get(versionId)
-    if (cached) return cached
+    const cache = versionCacheRef.current
+    const cached = cache.get(versionId)
+    if (cached) {
+      cache.delete(versionId)
+      cache.set(versionId, cached)
+      return cached
+    }
     const detail = await documentsApi.getVersion(documentId, versionId)
     if (!ownsOperation()) return detail
-    versionCacheRef.current.set(versionId, detail)
+    cache.delete(versionId)
+    cache.set(versionId, detail)
+    if (cache.size > VERSION_CACHE_LIMIT) {
+      const oldestKey = cache.keys().next().value
+      if (oldestKey !== undefined) cache.delete(oldestKey)
+    }
     return detail
   }, [documentId, ownsOperation])
 
@@ -531,24 +805,28 @@ export default function VersionHistoryDrawer({
       }
     } catch (err) {
       if (!ownsRequest()) return
-      message.error(err instanceof ApiError ? String(err.detail) : '加载版本内容失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载版本内容失败')
     } finally {
       if (ownsRequest()) setDetailLoading(false)
     }
   }, [loadVersionDetail, ownsOperation, selectedVersion?.id])
 
+  // 仅在切换文档时清空快照缓存；开关抽屉保留缓存
   useEffect(() => {
     versionCacheRef.current.clear()
-    listRequestRef.current += 1
-    detailRequestRef.current += 1
     setVersions([])
     setSelectedVersion(null)
+  }, [documentId])
+
+  useEffect(() => {
+    listRequestRef.current += 1
+    detailRequestRef.current += 1
     setDetailLoading(false)
     setRestoringId(null)
     setCopyingId(null)
     setCopyVersion(null)
     setMobileDetailOpen(false)
-  }, [documentId, ownsOperation])
+  }, [ownsOperation])
 
   useEffect(() => {
     if (!open || !isCompact) setMobileDetailOpen(false)
@@ -558,11 +836,12 @@ export default function VersionHistoryDrawer({
     if (open) void loadVersions()
   }, [loadVersions, open, refreshToken])
 
+  // 仅桌面双栏视图自动预选最新快照，避免紧凑/移动端列表态无意义拉取隐藏内容
   useEffect(() => {
-    if (open && versions.length > 0 && !selectedVersion && !detailLoading) {
+    if (open && !isCompact && versions.length > 0 && !selectedVersion && !detailLoading) {
       void selectVersion(versions[0].id)
     }
-  }, [detailLoading, open, selectedVersion, selectVersion, versions])
+  }, [detailLoading, isCompact, open, selectedVersion, selectVersion, versions])
 
   const restoreVersion = async (version: DocumentVersionSummary) => {
     if (!ownsOperation() || restoreDisabled) return
@@ -572,12 +851,12 @@ export default function VersionHistoryDrawer({
       if (!ownsOperation()) return
       await onRestored(restored)
       if (!ownsOperation()) return
-      message.success(`已恢复到 v${version.version_number}，并创建新的恢复版本`)
+      appMessage.success(`已恢复到 v${version.version_number}，并创建新的恢复版本`)
       setSelectedVersion(null)
       await loadVersions()
     } catch (err) {
       if (!ownsOperation()) return
-      message.error(err instanceof ApiError ? String(err.detail) : '恢复版本失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '恢复版本失败')
     } finally {
       if (ownsOperation()) setRestoringId(null)
     }
@@ -589,12 +868,12 @@ export default function VersionHistoryDrawer({
     try {
       const copied = await documentsApi.copyVersion(documentId, copyVersion.id, payload)
       if (!ownsOperation()) return
-      message.success(`已从 v${copyVersion.version_number} 创建新文章`)
+      appMessage.success(`已从 v${copyVersion.version_number} 创建新文章`)
       setCopyVersion(null)
       await onCopied(copied)
     } catch (err) {
       if (!ownsOperation()) return
-      message.error(err instanceof ApiError ? String(err.detail) : '创建新文章失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '创建新文章失败')
     } finally {
       if (ownsOperation()) setCopyingId(null)
     }
@@ -608,14 +887,22 @@ export default function VersionHistoryDrawer({
 
   const openComparison = () => {
     if (versions.length < 2) {
-      message.info('至少需要两个版本才能比较')
+      appMessage.info('至少需要两个版本才能比较')
       return
     }
-    const left = selectedVersion?.id ?? versions[0].id
-    const right = versions.find((version) => version.id !== left)?.id ?? null
-    setComparisonInitialIds({ left, right })
+    const primary = selectedVersion
+      ? versions.find((item) => item.id === selectedVersion.id) ?? versions[0]
+      : versions[0]
+    const secondary = versions.find((item) => item.id !== primary.id) ?? versions[1]
+    // 默认左旧右新（版本号小的在左，版本号大的在右）
+    const [older, newer] = primary.version_number <= secondary.version_number
+      ? [primary, secondary]
+      : [secondary, primary]
+    setComparisonInitialIds({ left: older.id, right: newer.id })
     setComparisonOpen(true)
   }
+
+  const selectedIsLatest = Boolean(selectedVersion && versions[0]?.id === selectedVersion.id)
 
   return (
     <>
@@ -627,133 +914,175 @@ export default function VersionHistoryDrawer({
         onClose={closeDrawer}
         className="version-history-drawer"
       >
-        <div className={`version-history-layout${isCompact ? mobileDetailOpen ? ' version-history-layout-mobile-detail' : ' version-history-layout-mobile-list' : ''}`}>
-        <section className="version-history-list-panel" aria-label="版本列表">
-          <div className="version-history-panel-heading">
-            <Text type="secondary">每次保存、AI 编辑和恢复都会保留快照</Text>
-            <Tooltip title="并排比较任意两个版本">
-              <Button size="small" icon={<SwapOutlined />} disabled={versions.length < 2} onClick={openComparison}>
-                比较版本
-              </Button>
-            </Tooltip>
-          </div>
-          {loading ? (
-            <div className="version-history-loading"><Spin /></div>
-          ) : versions.length === 0 ? (
-            <Empty description="暂无版本快照" image={Empty.PRESENTED_IMAGE_SIMPLE} />
-          ) : (
-            <List
-              className="version-history-list"
-              dataSource={versions}
-              renderItem={(version) => {
-                const isSelected = selectedVersion?.id === version.id
-                return (
-                  <List.Item className={isSelected ? 'version-history-item version-history-item-selected' : 'version-history-item'}>
-                    <button
-                      type="button"
-                      className="version-history-select"
-                      onClick={() => void selectVersion(version.id, isCompact)}
-                      aria-pressed={isSelected}
-                    >
-                      <span className="version-history-number">v{version.version_number}</span>
-                      <span className="version-history-meta">
-                        <span className="version-history-meta-head">
-                          <span className="version-history-label">{version.label || sourceLabels[version.source]}</span>
-                          <Tag color={sourceColors[version.source]}>{sourceLabels[version.source]}</Tag>
-                        </span>
-                        <time
-                          className="version-history-time"
-                          dateTime={version.created_at}
-                          title={`编辑时间：${formatTime(version.created_at)}`}
-                        >
-                          {formatTime(version.created_at)}
-                        </time>
-                        <span className="version-history-author">{version.created_by?.display_name || '未知用户'}</span>
-                      </span>
-                    </button>
-                    <span className="version-history-actions">
-                      <Tooltip title="查看快照">
-                        <Button
-                          type={isSelected ? 'primary' : 'text'}
-                          size="small"
-                          aria-label={`查看版本 v${version.version_number}`}
-                          icon={<EyeOutlined />}
-                          onClick={() => void selectVersion(version.id, isCompact)}
-                        />
-                      </Tooltip>
-                      <Tooltip title={copyDisabled ? '请先结束当前生成或保存手动草稿' : '复制为新文章'}>
-                        <Button
-                          size="small"
-                          aria-label={`从版本 v${version.version_number} 复制新文章`}
-                          icon={<CopyOutlined />}
-                          loading={copyingId === version.id}
-                          disabled={copyDisabled || restoringId !== null || copyingId !== null}
-                          onClick={() => setCopyVersion(version)}
-                        />
-                      </Tooltip>
-                      <Popconfirm
-                        title={`恢复到 v${version.version_number}？`}
-                        description="当前文档会被替换，系统会额外保存一份恢复后的新版本。"
-                        okText="确认恢复"
-                        cancelText="取消"
-                        onConfirm={() => restoreVersion(version)}
-                        disabled={restoreDisabled || restoringId !== null}
-                      >
-                        <Tooltip title={restoreDisabled ? '请先结束当前生成或保存手动草稿' : '恢复此版本'}>
-                          <Button
-                            danger
-                            size="small"
-                            aria-label={`恢复版本 v${version.version_number}`}
-                            icon={<RollbackOutlined />}
-                            loading={restoringId === version.id}
-                            disabled={restoreDisabled || restoringId !== null}
-                          />
-                        </Tooltip>
-                      </Popconfirm>
-                    </span>
-                  </List.Item>
-                )
-              }}
+        <div className="version-history-drawer-body">
+          {restoreDisabled && (
+            <Alert
+              type="info"
+              showIcon
+              banner
+              title="当前正在 AI 生成或存在未保存的手动草稿，结束后即可恢复历史版本"
             />
           )}
-        </section>
-        <section className="version-history-detail-panel" aria-label="版本内容">
-          {detailLoading ? (
-            <div className="version-history-loading"><Spin description="加载版本内容…" /></div>
-          ) : selectedVersion ? (
-            <>
-              <div className="version-history-detail-heading">
-                <div className="version-history-detail-title">
-                  {isCompact && (
-                    <Button
-                      type="text"
-                      size="small"
-                      className="version-history-back-button"
-                      icon={<ArrowLeftOutlined />}
-                      onClick={() => setMobileDetailOpen(false)}
-                    >
-                      返回列表
-                    </Button>
-                  )}
-                  <div>
-                  <Title level={5}>v{selectedVersion.version_number} 快照</Title>
-                  <Text type="secondary">{selectedVersion.title}</Text>
-                  </div>
-                </div>
-                <Tag color={sourceColors[selectedVersion.source]}>{sourceLabels[selectedVersion.source]}</Tag>
+          <div className={`version-history-layout${isCompact ? mobileDetailOpen ? ' version-history-layout-mobile-detail' : ' version-history-layout-mobile-list' : ''}`}>
+            <section className="version-history-list-panel" aria-label="版本列表">
+              <div className="version-history-panel-heading">
+                <Text type="secondary">每次保存、AI 编辑和恢复都会保留快照</Text>
+                <Tooltip title="并排比较任意两个版本">
+                  <Button size="small" icon={<SwapOutlined />} disabled={versions.length < 2} onClick={openComparison}>
+                    比较版本
+                  </Button>
+                </Tooltip>
               </div>
-              <div className="version-html-preview">
-                <VersionPreview
-                  versionId={selectedVersion.id}
-                  versionNumber={selectedVersion.version_number}
-                  html={selectedVersion.html}
+              {loading ? (
+                <div className="version-history-loading"><Spin /></div>
+              ) : versions.length === 0 ? (
+                <Empty description="暂无版本快照" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+              ) : (
+                <List
+                  className="version-history-list"
+                  dataSource={versions}
+                  renderItem={(version, index) => {
+                    const isSelected = selectedVersion?.id === version.id
+                    const isLatest = index === 0
+                    const hideRestore = isLatest && versions.length > 1
+                    return (
+                      <List.Item className={isSelected ? 'version-history-item version-history-item-selected' : 'version-history-item'}>
+                        <button
+                          type="button"
+                          className="version-history-select"
+                          onClick={() => void selectVersion(version.id, isCompact)}
+                          aria-pressed={isSelected}
+                        >
+                          <span className="version-history-number">v{version.version_number}</span>
+                          <span className="version-history-meta">
+                            <span className="version-history-meta-head">
+                              <span className="version-history-label">{version.label || sourceLabels[version.source]}</span>
+                              {isLatest && <Tag color="blue">当前</Tag>}
+                              <Tag color={sourceColors[version.source]}>{sourceLabels[version.source]}</Tag>
+                            </span>
+                            <time
+                              className="version-history-time"
+                              dateTime={version.created_at}
+                              title={`编辑时间：${formatTime(version.created_at)}`}
+                            >
+                              {formatTime(version.created_at)}
+                            </time>
+                            <span className="version-history-author">{version.created_by?.display_name || '未知用户'}</span>
+                          </span>
+                        </button>
+                        <span className="version-history-actions">
+                          <Tooltip title={copyDisabled ? '请先结束当前生成或保存手动草稿' : '复制为新文章'}>
+                            <Button
+                              size="small"
+                              aria-label={`从版本 v${version.version_number} 复制新文章`}
+                              icon={<CopyOutlined />}
+                              loading={copyingId === version.id}
+                              disabled={copyDisabled || restoringId !== null || copyingId !== null}
+                              onClick={() => setCopyVersion(version)}
+                            />
+                          </Tooltip>
+                          {!hideRestore && (
+                            <Popconfirm
+                              title={`恢复到 v${version.version_number}？`}
+                              description="当前文档会被替换，系统会额外保存一份恢复后的新版本。"
+                              okText="确认恢复"
+                              cancelText="取消"
+                              onConfirm={() => restoreVersion(version)}
+                              disabled={restoreDisabled || restoringId !== null}
+                            >
+                              <Tooltip title={restoreDisabled ? '请先结束当前生成或保存手动草稿' : '恢复此版本'}>
+                                <Button
+                                  size="small"
+                                  aria-label={`恢复版本 v${version.version_number}`}
+                                  icon={<RollbackOutlined />}
+                                  loading={restoringId === version.id}
+                                  disabled={restoreDisabled || restoringId !== null}
+                                />
+                              </Tooltip>
+                            </Popconfirm>
+                          )}
+                        </span>
+                      </List.Item>
+                    )
+                  }}
                 />
-              </div>
-            </>
-          ) : (
-            <Empty description="选择一个版本以查看 HTML 快照" image={Empty.PRESENTED_IMAGE_SIMPLE} />
-          )}
-        </section>
+              )}
+            </section>
+            <section className="version-history-detail-panel" aria-label="版本内容">
+              {detailLoading ? (
+                <div className="version-history-loading"><Spin description="加载版本内容…" /></div>
+              ) : selectedVersion ? (
+                <>
+                  <div className="version-history-detail-heading">
+                    <div className="version-history-detail-title">
+                      {isCompact && (
+                        <Button
+                          type="text"
+                          size="small"
+                          className="version-history-back-button"
+                          icon={<ArrowLeftOutlined />}
+                          onClick={() => setMobileDetailOpen(false)}
+                        >
+                          返回列表
+                        </Button>
+                      )}
+                      <div>
+                        <Title level={5}>v{selectedVersion.version_number} 快照</Title>
+                        <Text type="secondary">{selectedVersion.title}</Text>
+                      </div>
+                    </div>
+                    <div className="version-history-detail-actions">
+                      {selectedIsLatest && <Tag color="blue">当前</Tag>}
+                      <Tag color={sourceColors[selectedVersion.source]}>{sourceLabels[selectedVersion.source]}</Tag>
+                      {versions.length >= 2 && (
+                        <Button size="small" icon={<SwapOutlined />} onClick={openComparison}>
+                          比较版本
+                        </Button>
+                      )}
+                      <Button
+                        size="small"
+                        icon={<CopyOutlined />}
+                        loading={copyingId === selectedVersion.id}
+                        disabled={copyDisabled || restoringId !== null || copyingId !== null}
+                        onClick={() => setCopyVersion(selectedVersion)}
+                      >
+                        复制为新文章
+                      </Button>
+                      {!(selectedIsLatest && versions.length > 1) && (
+                        <Popconfirm
+                          title={`恢复到 v${selectedVersion.version_number}？`}
+                          description="当前文档会被替换，系统会额外保存一份恢复后的新版本。"
+                          okText="确认恢复"
+                          cancelText="取消"
+                          onConfirm={() => restoreVersion(selectedVersion)}
+                          disabled={restoreDisabled || restoringId !== null}
+                        >
+                          <Button
+                            type="primary"
+                            size="small"
+                            icon={<RollbackOutlined />}
+                            loading={restoringId === selectedVersion.id}
+                            disabled={restoreDisabled || restoringId !== null}
+                          >
+                            恢复此版本
+                          </Button>
+                        </Popconfirm>
+                      )}
+                    </div>
+                  </div>
+                  <div className="version-html-preview">
+                    <VersionPreview
+                      versionId={selectedVersion.id}
+                      versionNumber={selectedVersion.version_number}
+                      html={selectedVersion.html}
+                    />
+                  </div>
+                </>
+              ) : (
+                <Empty description="选择一个版本以查看 HTML 快照" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+              )}
+            </section>
+          </div>
         </div>
       </Drawer>
       <VersionCopyModal

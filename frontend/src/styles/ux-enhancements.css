@@ -1,0 +1,1075 @@
+/*
+ * Global UX, accessibility, responsive layout, and dark-mode polish layer.
+ * Imported after index.css to keep enhancements modular without bloating the legacy stylesheet.
+ */
+
+/* =========================================================
+ * 1. Global A11y, Focus Rings, Scrollbars & Z-Index Hygiene
+ * ========================================================= */
+
+:focus-visible {
+  outline: 2px solid var(--app-primary, #1677ff);
+  outline-offset: 2px;
+}
+
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+.ant-input:focus-visible,
+.ant-input-affix-wrapper:focus-visible,
+.ant-select-selector:focus-visible,
+.cm-content:focus-visible {
+  outline: none;
+}
+
+.app-user-menu-trigger {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  padding: 4px 8px;
+  border-radius: 8px;
+}
+
+.app-user-menu-trigger:hover {
+  background: var(--app-surface-hover);
+}
+
+.viewport-fit-guide {
+  z-index: var(--z-guide, 900);
+  top: auto;
+  bottom: 16px;
+  right: 16px;
+}
+
+.prompt-reference-render-popover {
+  z-index: var(--z-popover, 1060);
+}
+
+/* Unified slim scrollbars in both light & dark modes */
+html {
+  scrollbar-color: var(--app-scrollbar-thumb) var(--app-scrollbar-track);
+  scrollbar-width: thin;
+}
+
+.app-content,
+.chat-messages,
+.editor-col-center,
+.editor-col-resource,
+.image-library-content,
+.template-library-list,
+.version-history-list,
+.theme-gallery-main,
+.theme-application-settings {
+  scrollbar-color: var(--app-scrollbar-thumb) var(--app-scrollbar-track);
+  scrollbar-width: thin;
+}
+
+.app-content::-webkit-scrollbar,
+.chat-messages::-webkit-scrollbar,
+.editor-col-center::-webkit-scrollbar,
+.editor-col-resource::-webkit-scrollbar,
+.image-library-content::-webkit-scrollbar,
+.template-library-list::-webkit-scrollbar,
+.version-history-list::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.app-content::-webkit-scrollbar-thumb,
+.chat-messages::-webkit-scrollbar-thumb,
+.editor-col-center::-webkit-scrollbar-thumb,
+.editor-col-resource::-webkit-scrollbar-thumb,
+.image-library-content::-webkit-scrollbar-thumb,
+.template-library-list::-webkit-scrollbar-thumb,
+.version-history-list::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--app-scrollbar-thumb);
+}
+
+.app-content::-webkit-scrollbar-thumb:hover,
+.chat-messages::-webkit-scrollbar-thumb:hover,
+.editor-col-center::-webkit-scrollbar-thumb:hover,
+.editor-col-resource::-webkit-scrollbar-thumb:hover {
+  background: var(--app-scrollbar-thumb-hover);
+}
+
+/* Prevent tall modals from clipping header/footer on short desktop screens (1280x720 / 1366x768) */
+.ant-modal-wrap .ant-modal .ant-modal-content {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 48px);
+}
+
+.ant-modal-wrap .ant-modal .ant-modal-body {
+  overflow-y: auto;
+  min-height: 0;
+}
+
+/* Global reduced-motion coverage */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+  }
+
+  .admin-live-dot,
+  .editor-loading-pulse,
+  .chat-live-pulse {
+    animation: none !important;
+  }
+}
+
+/* =========================================================
+ * 2. Login Page Responsive & Dark-Mode Contrast Fixes
+ * ========================================================= */
+
+.login-page {
+  overflow-x: clip;
+  overflow-y: auto;
+}
+
+.login-theme-toggle {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 20;
+}
+
+.login-form-subtitle {
+  color: var(--app-text-secondary) !important;
+}
+
+.login-note {
+  color: var(--app-text-secondary);
+}
+
+html[data-theme='dark'] .login-submit-item .ant-btn {
+  background: var(--app-primary);
+  color: #ffffff;
+  border: 1px solid color-mix(in srgb, var(--app-primary) 72%, #ffffff);
+  box-shadow: 0 8px 20px rgba(22, 119, 255, 0.28);
+}
+
+html[data-theme='dark'] .login-submit-item .ant-btn:hover,
+html[data-theme='dark'] .login-submit-item .ant-btn:focus-visible {
+  background: #4096ff !important;
+  color: #ffffff !important;
+}
+
+html[data-theme='dark'] .login-form .ant-input-prefix {
+  color: var(--app-text-muted);
+}
+
+html[data-theme='dark'] .route-loading-panel {
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+}
+
+@media (max-width: 1080px) {
+  .login-shell {
+    grid-template-columns: minmax(0, 0.9fr) minmax(360px, 1.1fr);
+  }
+
+  .login-story {
+    padding: 36px 36px 32px;
+  }
+}
+
+@media (max-width: 900px) {
+  .login-page {
+    align-items: center;
+    padding: max(20px, env(safe-area-inset-top)) 16px max(20px, env(safe-area-inset-bottom));
+  }
+
+  .login-shell {
+    width: min(480px, 100%);
+    min-height: 0;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .login-story {
+    display: none;
+  }
+
+  .login-form-panel {
+    min-height: 0;
+    padding: 36px 28px 28px;
+  }
+
+  .login-brand-logo {
+    display: block;
+    width: 40px;
+    height: 40px;
+    margin-bottom: 16px;
+  }
+}
+
+/* =========================================================
+ * 3. Dark-Mode Icon Contrast & Touch Target Sizes
+ * ========================================================= */
+
+.dashboard-source-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+}
+
+.dashboard-source-icon.is-pdf { color: #cf1322; }
+.dashboard-source-icon.is-word { color: #1d39c4; }
+.dashboard-source-icon.is-markdown { color: #ad6800; }
+.dashboard-source-icon.is-web { color: #08979c; }
+.dashboard-source-icon.is-blank { color: var(--app-text-secondary); }
+
+html[data-theme='dark'] .dashboard-source-icon.is-pdf { color: #f87171; }
+html[data-theme='dark'] .dashboard-source-icon.is-word { color: #60a5fa; }
+html[data-theme='dark'] .dashboard-source-icon.is-markdown { color: #fbbf24; }
+html[data-theme='dark'] .dashboard-source-icon.is-web { color: #2dd4bf; }
+
+html[data-theme='dark'] .storage-file-icon-video { color: #c084fc; }
+html[data-theme='dark'] .storage-file-icon-pdf { color: #f87171; }
+html[data-theme='dark'] .storage-file-icon-word { color: #60a5fa; }
+
+.wb-cache-read-value {
+  color: #0284c7;
+}
+
+html[data-theme='dark'] .wb-cache-read-value {
+  color: #38bdf8;
+}
+
+.amp-provider-collapse-btn {
+  min-width: 28px;
+  min-height: 28px;
+}
+
+.amp-copy-btn {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 2px 5px;
+}
+
+.admin-image-library-item:focus-within {
+  border-color: var(--app-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-primary) 24%, transparent);
+}
+
+/* =========================================================
+ * 4. Editor Workbench, Three-Column Layout & Toolbar Polish
+ * ========================================================= */
+
+.editor-col-resource {
+  max-width: calc(100% - var(--chat-pane-width, 320px) - 456px);
+}
+
+.editor-chat-collapsed-rail {
+  flex: 0 0 40px;
+  width: 40px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 12px 4px;
+  gap: 10px;
+  border-right: 1px solid var(--app-border);
+  background: var(--app-surface);
+}
+
+.editor-chat-collapsed-label {
+  writing-mode: vertical-rl;
+  font-size: 12px;
+  color: var(--app-text-secondary);
+  letter-spacing: 2px;
+  user-select: none;
+}
+
+.editor-title-input {
+  width: clamp(140px, 16vw, 250px) !important;
+}
+
+.editor-save-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--app-text-secondary);
+  white-space: nowrap;
+  padding: 0 6px;
+}
+
+.editor-save-indicator.is-unsaved {
+  color: var(--app-warning, #d46b08);
+}
+
+.editor-save-indicator.is-error {
+  color: var(--app-error, #cf1322);
+  cursor: pointer;
+}
+
+.editor-save-indicator-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* =========================================================
+ * 5. Preview Canvas Image Toolbar
+ * ========================================================= */
+
+.preview-image-floating-toolbar {
+  position: fixed;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 16;
+  margin: 0;
+  width: fit-content;
+  max-width: calc(100% - 16px);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--app-border);
+  background: var(--app-surface-raised);
+  box-shadow: 0 6px 18px var(--app-shadow);
+}
+
+/* =========================================================
+ * 6. Chat Panel, Re-Ask Banner, Context Capsule & Collapsible
+ * ========================================================= */
+
+.chat-reask-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 10px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--app-warning, #d46b08) 26%, var(--app-border));
+  background: color-mix(in srgb, var(--app-warning, #d46b08) 7%, var(--app-surface));
+  font-size: 12px;
+  color: var(--app-text);
+}
+
+.chat-reask-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.chat-reask-banner-title {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+  color: var(--app-warning, #b45309);
+  line-height: 1.3;
+}
+
+.chat-reask-banner-title strong {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.chat-reask-banner-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--app-warning, #d46b08) 13%, transparent);
+  color: var(--app-warning, #b45309);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.chat-reask-banner-cancel.ant-btn {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 6px;
+  font-size: 11.5px;
+  color: var(--app-text-secondary);
+  border-radius: 4px;
+}
+
+.chat-reask-banner-cancel.ant-btn:hover {
+  color: var(--app-warning, #b45309) !important;
+  background: color-mix(in srgb, var(--app-warning, #d46b08) 12%, transparent) !important;
+}
+
+.chat-reask-banner-quote {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--app-text-secondary);
+}
+
+.chat-reask-banner-quote > span:first-child {
+  flex: 0 0 auto;
+  color: var(--app-text-muted);
+}
+
+.chat-reask-banner-quote > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html[data-theme='dark'] .chat-reask-banner {
+  border-bottom-color: color-mix(in srgb, #f59e0b 30%, var(--app-border));
+  background: color-mix(in srgb, #f59e0b 11%, var(--app-surface));
+}
+
+html[data-theme='dark'] .chat-reask-banner-title,
+html[data-theme='dark'] .chat-reask-banner-badge {
+  color: #fbbf24;
+}
+
+html[data-theme='dark'] .chat-reask-banner-cancel.ant-btn:hover {
+  color: #fbbf24 !important;
+}
+
+/* Message footer meta & compact inline model usage */
+.chat-turn-meta {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 6px;
+  width: 100%;
+  margin-top: 4px;
+  padding-inline: 2px;
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.chat-turn-user .chat-turn-meta {
+  justify-content: flex-end;
+  width: auto;
+}
+
+.chat-turn-meta-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.chat-turn-meta-author {
+  color: var(--app-text-secondary);
+}
+
+.chat-turn-meta-sep {
+  opacity: 0.55;
+  user-select: none;
+}
+
+.chat-turn-meta-time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.chat-turn-meta-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.chat-copy-message.ant-btn,
+.chat-edit-request.ant-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 4px;
+  color: var(--app-text-muted);
+  font-size: 12px;
+}
+
+.chat-copy-message.ant-btn:hover,
+.chat-edit-request.ant-btn:hover {
+  color: var(--app-primary) !important;
+  background: color-mix(in srgb, var(--app-primary) 10%, transparent) !important;
+}
+
+.chat-turn-model-usage {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  height: 18px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--app-text) 5%, transparent);
+  color: var(--app-text-secondary);
+  font-size: 11px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  text-decoration: none;
+  transition: color 150ms ease, background-color 150ms ease;
+}
+
+.chat-turn-model-usage:hover,
+.chat-turn-model-usage[aria-describedby] {
+  background: color-mix(in srgb, var(--app-primary) 10%, transparent);
+  color: var(--app-primary);
+}
+
+.chat-turn-model-usage-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.chat-turn-model-usage-stat,
+.chat-turn-model-usage-cache {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.chat-turn-model-usage-cache {
+  color: #0f766e;
+}
+
+html[data-theme='dark'] .chat-turn-model-usage {
+  background: color-mix(in srgb, #ffffff 8%, transparent);
+}
+
+html[data-theme='dark'] .chat-turn-model-usage-cache {
+  color: #34d399;
+}
+
+.chat-turn-model-usage:hover .chat-turn-model-usage-cache,
+.chat-turn-model-usage[aria-describedby] .chat-turn-model-usage-cache {
+  color: inherit;
+}
+
+.chat-message-bubble.is-reask-target {
+  outline: 2px solid var(--app-warning, #d46b08);
+  outline-offset: 2px;
+}
+
+.chat-context-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--app-border);
+  background: var(--app-surface-subtle);
+  color: var(--app-text-secondary);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: border-color 150ms ease, background 150ms ease, color 150ms ease;
+}
+
+.chat-context-capsule:hover {
+  border-color: var(--app-primary);
+  color: var(--app-text);
+}
+
+.chat-context-capsule.is-caution {
+  border-color: #f59e0b;
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.chat-context-capsule.is-warning {
+  border-color: #ea580c;
+  color: #c2410c;
+  background: rgba(234, 88, 12, 0.12);
+}
+
+.chat-context-capsule.is-danger {
+  border-color: var(--app-error, #cf1322);
+  color: var(--app-error, #cf1322);
+  background: rgba(207, 19, 34, 0.12);
+}
+
+html[data-theme='dark'] .chat-context-capsule.is-caution { color: #fbbf24; }
+html[data-theme='dark'] .chat-context-capsule.is-warning { color: #fb923c; }
+html[data-theme='dark'] .chat-context-capsule.is-danger { color: #f87171; }
+
+.chat-context-capsule-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.collapsible-message.is-collapsed .collapsible-message-viewport {
+  position: relative;
+}
+
+.collapsible-message.is-collapsed .collapsible-message-viewport::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 32px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--chat-user-bubble-bg, var(--app-surface-subtle)));
+}
+
+.chat-scroll-to-bottom-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.chat-empty-tips {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--app-border);
+  background: var(--app-surface-subtle);
+  font-size: 12px;
+  color: var(--app-text-secondary);
+  line-height: 1.6;
+}
+
+/* Non-blocking global AI question card */
+.global-question-banner {
+  position: fixed;
+  top: 68px;
+  right: 20px;
+  z-index: 1040;
+  width: min(390px, calc(100vw - 32px));
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--app-border);
+  background: var(--app-surface-raised);
+  box-shadow: 0 12px 32px var(--app-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.global-question-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.global-question-banner-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* TextAttachmentList theme tokens */
+.text-attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--app-border);
+  background: var(--app-surface-subtle);
+  color: var(--app-text);
+  font-size: 12px;
+}
+
+.text-attachment-chip-meta {
+  color: var(--app-text-secondary);
+  font-size: 11px;
+}
+
+/* =========================================================
+ * 7. Resource Libraries (Themes, Templates, Images) & Modals
+ * ========================================================= */
+
+/* Fix Theme Thumbnail Horizontal Cropping across all 3 entry points using container query scaling */
+.theme-gallery-card-preview,
+.theme-library-preview-frame,
+.theme-manager-card-preview {
+  container-type: inline-size;
+  position: relative;
+  overflow: hidden;
+  background: #ffffff;
+}
+
+.theme-gallery-card-preview iframe,
+.theme-library-preview-frame iframe,
+.theme-manager-card-preview iframe {
+  position: absolute !important;
+  top: 0 !important;
+  left: 0 !important;
+  width: 677px !important;
+  height: 980px !important;
+  transform-origin: top left !important;
+  transform: scale(calc(100cqi / 677px)) !important;
+  border: 0;
+  pointer-events: none;
+}
+
+.theme-gallery-layout {
+  height: min(72vh, 680px);
+  grid-template-columns: minmax(0, 1fr) 336px !important;
+}
+
+.theme-gallery-main,
+.theme-application-settings {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.theme-application-settings .ant-segmented-item-label {
+  padding-inline: 8px !important;
+}
+
+.theme-mode-helper {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--app-text-secondary);
+  margin-top: -4px;
+}
+
+@media (max-width: 991px) {
+  .theme-gallery-layout {
+    height: auto;
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
+
+/* Fix Image Library 2-column grid in sidebar & compact toolbar */
+.image-library-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 8px !important;
+}
+
+@media (min-width: 1680px) {
+  .editor-col-resource .image-library-grid {
+    grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)) !important;
+  }
+}
+
+.image-library-card-thumb {
+  aspect-ratio: 4 / 3 !important;
+  height: auto !important;
+}
+
+.image-library-toolbar {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 6px !important;
+}
+
+.image-library-toolbar-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.image-library-toolbar-row > .ant-input-search,
+.image-library-toolbar-row > .ant-input-affix-wrapper {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.theme-library-context {
+  margin: 0 !important;
+  border-radius: 6px !important;
+}
+
+/* Fix @container missing on modal portals */
+.layout-imitation-modal-content,
+.layout-capture-fallback {
+  container-type: inline-size;
+}
+
+.link-import-review-modal .import-preview-loading {
+  min-height: 240px;
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Version history diff & detail action bar */
+.version-history-detail-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.version-history-detail-heading .ant-typography-secondary {
+  max-width: none !important;
+}
+
+.version-diff-panel {
+  padding: 16px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.65;
+  overflow: auto;
+  max-height: 64vh;
+  background: var(--app-surface-muted);
+  border-radius: 8px;
+  border: 1px solid var(--app-border);
+}
+
+.version-diff-line {
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding: 1px 8px;
+  border-radius: 3px;
+}
+
+.version-diff-line.is-add {
+  background: rgba(21, 128, 61, 0.14);
+  color: var(--app-success, #15803d);
+}
+
+.version-diff-line.is-del {
+  background: rgba(207, 19, 34, 0.12);
+  color: var(--app-error, #cf1322);
+  text-decoration: line-through;
+}
+
+.version-diff-line.is-same {
+  color: var(--app-text-secondary);
+}
+
+/* =========================================================
+ * 8. Public Share Page, Dashboard, Workboard & Admin Polish
+ * ========================================================= */
+
+.public-share-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  width: 100%;
+  background: var(--app-page-bg);
+}
+
+.public-share-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--app-border);
+  background: var(--app-surface);
+}
+
+.public-share-toolbar-title {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  color: var(--app-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.public-share-update-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 6px 12px;
+  background: color-mix(in srgb, var(--app-primary) 12%, var(--app-surface));
+  border-bottom: 1px solid color-mix(in srgb, var(--app-primary) 28%, transparent);
+  font-size: 13px;
+  color: var(--app-text);
+}
+
+.public-share-frame-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  justify-content: center;
+  padding: 16px;
+  overflow: hidden;
+}
+
+.public-share-frame-wrap .public-share-frame {
+  width: min(720px, 100%) !important;
+  height: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--app-border);
+  box-shadow: 0 8px 24px var(--app-shadow);
+}
+
+@media (max-width: 768px) {
+  .public-share-toolbar {
+    padding: 8px 12px;
+  }
+
+  .public-share-frame-wrap {
+    padding: 0;
+  }
+
+  .public-share-frame-wrap .public-share-frame {
+    width: 100% !important;
+    border-radius: 0;
+    border: 0;
+    box-shadow: none;
+  }
+}
+
+/* Dashboard responsive title wrap & filters */
+.dashboard-toolbar-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dashboard-group-heading-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+@media (max-width: 768px) {
+  .dashboard-document-card-title .ant-btn {
+    white-space: normal !important;
+    text-align: left;
+    height: auto !important;
+    line-height: 1.4 !important;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+}
+
+/* Admin Article Typography live preview split layout */
+.article-typography-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(320px, 0.95fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.article-typography-preview-phone {
+  width: min(390px, 100%);
+  margin: 0 auto;
+  border-radius: 14px;
+  border: 1px solid var(--app-border);
+  background: #ffffff;
+  color: #000000;
+  overflow: hidden;
+  box-shadow: 0 10px 28px var(--app-shadow);
+}
+
+.article-typography-preview-bar {
+  padding: 10px 14px;
+  font-size: 12px;
+  color: #667085;
+  border-bottom: 1px solid #edf0f3;
+  background: #fafafa;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+@media (max-width: 1080px) {
+  .article-typography-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Admin Image Library sticky save bar & responsive header */
+.admin-image-library-save-bar {
+  position: sticky;
+  bottom: 16px;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 18px;
+  margin-top: 16px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--app-primary) 35%, var(--app-border));
+  background: var(--app-surface-raised);
+  box-shadow: 0 10px 28px var(--app-shadow);
+}
+
+@media (max-width: 768px) {
+  .image-library-settings-assets .ant-card-head-wrapper {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 10px 0;
+  }
+
+  .image-library-settings-assets .ant-card-extra {
+    width: 100%;
+    margin-inline-start: 0;
+  }
+
+  .admin-image-library-grid {
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)) !important;
+  }
+}
+
+@media (max-width: 480px) {
+  .admin-image-library-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+
+/* Workboard 1120px hero wrap protection */
+@media (max-width: 1120px) {
+  .wb-hero {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
+
+/* SourceDocumentModal responsive tabs */
+@media (max-width: 991px) {
+  .source-document-split {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}

@@ -3,6 +3,7 @@ import type { AppBranding } from '../types'
 
 export interface AppBrandingContextValue {
   branding: AppBranding
+  loading: boolean
   refreshBranding: () => Promise<void>
 }
 

@@ -7,6 +7,7 @@ import hmac
 import html
 import json
 import re
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 from secrets import token_urlsafe
 from urllib.parse import quote, urljoin, urlsplit
@@ -349,11 +350,29 @@ def _captured_style(value: str) -> tuple[str, set[str]]:
     return ";".join(declarations), used_ids
 
 
-def _sanitize_captured_article(source: str, canonical_url: str) -> tuple[str, set[str]]:
+def _captured_source_asset_ids(tags: Iterable[Tag]) -> set[str]:
+    asset_ids: set[str] = set()
+    for tag in tags:
+        if tag.name == "img":
+            sources = [str(tag.get("src") or "")]
+        elif tag.name == "image":
+            sources = [str(tag.get(name) or "") for name in ("href", "xlink:href")]
+        else:
+            sources = []
+        sources.extend(match.group("url") for match in _CSS_URL_RE.finditer(str(tag.get("style") or "")))
+        for source in sources:
+            matched = _CAPTURE_ASSET_URL_RE.fullmatch(source.strip())
+            if matched:
+                asset_ids.add(matched.group(1).lower())
+    return asset_ids
+
+
+def _sanitize_captured_article(source: str, canonical_url: str) -> tuple[str, set[str], set[str]]:
     soup = BeautifulSoup(source, "html.parser")
     root = _select_article_root(soup, canonical_url)
     if root is None:
         raise WebArticleImportError("未能从浏览器采集内容中提取公众号正文")
+    source_asset_ids = _captured_source_asset_ids([root, *root.find_all(True)])
     for tag in root.find_all(list(_DISCARDED_TAGS)):
         tag.decompose()
 
@@ -381,11 +400,6 @@ def _sanitize_captured_article(source: str, canonical_url: str) -> tuple[str, se
             used_ids.update(style_ids)
             tag.attrs = attributes
             continue
-        if tag.has_attr("style"):
-            style, style_ids = _captured_style(str(tag.get("style") or ""))
-            if style:
-                attributes["style"] = style
-                used_ids.update(style_ids)
         attributes.update(_safe_common_attributes(tag))
         if tag.name == "a":
             href = _safe_link(str(tag.get("href") or ""), canonical_url)
@@ -402,6 +416,11 @@ def _sanitize_captured_article(source: str, canonical_url: str) -> tuple[str, se
             alt = str(tag.get("alt") or "").strip()
             if alt:
                 attributes["alt"] = alt[:512]
+        if tag.has_attr("style"):
+            style, style_ids = _captured_style(str(tag.get("style") or ""))
+            if style:
+                attributes["style"] = style
+                used_ids.update(style_ids)
         tag.attrs = attributes
 
     rendered = str(container)
@@ -410,7 +429,7 @@ def _sanitize_captured_article(source: str, canonical_url: str) -> tuple[str, se
         raise WebArticleImportError("未能从浏览器采集内容中提取公众号正文")
     if len(rendered.encode("utf-8")) > get_settings().MAX_DOCUMENT_HTML_BYTES:
         raise WebArticleImportError("文章正文超过允许大小")
-    return rendered, used_ids
+    return rendered, used_ids, source_asset_ids
 
 
 def _image_source_from_tag(tag: Tag) -> str:
@@ -663,17 +682,20 @@ def complete_captured_web_article_import(
     if sum(len(data) for data, _ in captured_assets.values()) > MAX_CAPTURE_IMAGE_TOTAL_BYTES:
         raise WebArticleImportError("浏览器采集图片总大小超过 50MB 限制")
 
-    html_template, body_asset_ids = _sanitize_captured_article(source_html, capture_session.canonical_url)
+    html_template, body_asset_ids, source_asset_ids = _sanitize_captured_article(source_html, capture_session.canonical_url)
     normalized_cover_id = cover_asset_id.lower() if cover_asset_id else None
     expected_ids = set(body_asset_ids)
     if normalized_cover_id:
         expected_ids.add(normalized_cover_id)
-    if expected_ids != set(captured_assets):
+    filtered_ids = captured_assets.keys() - expected_ids
+    if not expected_ids.issubset(captured_assets) or not filtered_ids.issubset(source_asset_ids):
         raise WebArticleImportError("浏览器采集图片清单与正文或封面占位符不一致")
 
     warnings: list[str] = []
     if omitted_asset_count:
         warnings.append(f"有 {omitted_asset_count} 个正文图片素材未能由浏览器采集，已从导入内容中移除。")
+    if filtered_ids:
+        warnings.append(f"有 {len(filtered_ids)} 个正文图片素材随不支持的文章内容一起移除。")
     if normalized_cover_id:
         cover_image = captured_assets[normalized_cover_id][1]
         if cover_image.content_type not in _WECHAT_COVER_CONTENT_TYPES:

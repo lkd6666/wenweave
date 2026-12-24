@@ -1,13 +1,15 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 import json
 import unittest
 from unittest.mock import AsyncMock, patch
 
 import httpx
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from starlette.datastructures import Headers
 from starlette.requests import Request
 
 import app.models  # noqa: F401
@@ -241,6 +243,50 @@ class WebArticleImportTests(unittest.TestCase):
         self.assertEqual(attributed.actor_user_id, self.user.id)
         self.assertEqual(attributed.actor_username, self.user.username)
 
+    def test_browser_capture_route_ignores_only_assets_filtered_out_of_the_article(self) -> None:
+        capture_session, token = create_web_article_capture_session(
+            "https://mp.weixin.qq.com/s/article", self.user.id, self.db,
+        )
+        body_id, cover_id, removed_id, unwrapped_id = (char * 32 for char in "abcd")
+        source = f"""
+        <div id="js_content">
+          <picture style="background-image:url(layout-capture://{unwrapped_id})">
+            <img src="layout-capture://{body_id}">
+          </picture>
+          <form><img src="layout-capture://{removed_id}"><img src="layout-capture://{cover_id}"></form>
+        </div>
+        """
+        asset_ids = [body_id, cover_id, removed_id, unwrapped_id]
+        result = asyncio.run(
+            document_routes.complete_web_article_browser_capture(
+                capture_session.id,
+                self._capture_complete_request(capture_session.id),
+                source_html=source,
+                title="包含被过滤图片的文章",
+                manifest=json.dumps({
+                    "url": capture_session.canonical_url,
+                    "cover_asset_id": cover_id,
+                    "assets": [
+                        {"asset_id": asset_id, "content_type": "image/png", "size": len(PNG)}
+                        for asset_id in asset_ids
+                    ],
+                }),
+                files=[
+                    UploadFile(BytesIO(PNG), filename=f"{asset_id}.png", headers=Headers({"content-type": "image/png"}))
+                    for asset_id in asset_ids
+                ],
+                capture_token=token,
+                db=self.db,
+            )
+        )
+
+        self.assertEqual(result["image_count"], 1)
+        self.assertIn(f"/assets/{body_id}", result["preview_html"])
+        self.assertIn(f"/assets/{cover_id}", result["cover_preview_url"])
+        self.assertTrue(any("2 个" in warning for warning in result["warnings"]))
+        stored = self.db.query(WebArticleImportAsset).filter_by(import_id=result["id"]).all()
+        self.assertEqual({asset.asset_id for asset in stored}, {body_id, cover_id})
+
     def test_invalid_capture_token_cannot_set_audit_actor_from_request_headers(self) -> None:
         capture_session, _ = create_web_article_capture_session(
             "https://mp.weixin.qq.com/s/article",
@@ -269,7 +315,7 @@ class WebArticleImportTests(unittest.TestCase):
         self.assertEqual(raised.exception.status_code, 409)
         self.assertIsNone(with_request_audit_actor(context, request).actor_user_id)
 
-    def test_browser_capture_rejects_wrong_purpose_and_unknown_assets(self) -> None:
+    def test_browser_capture_rejects_wrong_purpose_and_mismatched_assets(self) -> None:
         layout_session, layout_token = create_layout_capture_session(
             "https://mp.weixin.qq.com/s/article",
             self.user.id,
@@ -292,16 +338,20 @@ class WebArticleImportTests(unittest.TestCase):
             self.db,
         )
         image = local_uploads.inspect_image(PNG)
-        with self.assertRaisesRegex(WebArticleImportError, "清单"):
-            complete_captured_web_article_import(
-                self.db,
-                capture_session.id,
-                token,
-                capture_session.canonical_url,
-                '<div id="js_content"><p>正文</p></div>',
-                "未知素材",
-                {"d" * 32: (PNG, image)},
-            )
+        asset_id = "d" * 32
+        body = '<div id="js_content"><p>正文</p></div>'
+        cases = [
+            (body, {asset_id: (PNG, image)}, None),
+            (f'<div id="js_content"><img src="layout-capture://{asset_id}"></div>', {}, None),
+            (body, {}, asset_id),
+        ]
+        for source, assets, cover_id in cases:
+            with self.subTest(source=source, asset_ids=assets.keys(), cover_id=cover_id):
+                with self.assertRaisesRegex(WebArticleImportError, "清单"):
+                    complete_captured_web_article_import(
+                        self.db, capture_session.id, token, capture_session.canonical_url,
+                        source, "素材不匹配", assets, cover_asset_id=cover_id,
+                    )
 
     def test_browser_capture_missing_cover_warns_without_blocking_preview(self) -> None:
         capture_session, token = create_web_article_capture_session(

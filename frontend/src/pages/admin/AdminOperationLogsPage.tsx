@@ -23,7 +23,6 @@ import {
   Table,
   Tag,
   Typography,
-  message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import {
@@ -44,6 +43,7 @@ import {
   type OperationLogQuery,
 } from '../../api/operationLogs'
 import { usersApi } from '../../api/users'
+import { appMessage } from '../../theme/appFeedback'
 import type { OperationLog, OperationLogStatus, User } from '../../types'
 import { beijingSelectionToIso, formatBeijingTime } from '../../utils/beijingTime'
 
@@ -186,7 +186,7 @@ export default function AdminOperationLogsPage() {
       setPage(result.page)
       setPageSize(result.page_size)
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '加载操作日志失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载操作日志失败')
     } finally {
       setLoading(false)
     }
@@ -287,7 +287,7 @@ export default function AdminOperationLogsPage() {
         clear_cdn_origin_verify_token: false,
       })
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '加载真实 IP 诊断失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载真实 IP 诊断失败')
     } finally {
       setIpLoading(false)
     }
@@ -314,7 +314,7 @@ export default function AdminOperationLogsPage() {
       trusted_proxy_hops: 1,
       xff_fallback: 'right_untrusted',
     })
-    message.info('已填充「DCDN → 雷池 WAF → Nginx（proxy 模式）」推荐预设，请核对后点击保存')
+    appMessage.info('已填充「DCDN → 雷池 WAF → Nginx（proxy 模式）」推荐预设，请核对后点击保存')
   }
 
   const applyCdnVerifyPreset = () => {
@@ -324,7 +324,7 @@ export default function AdminOperationLogsPage() {
       trusted_client_ip_headers: 'Ali-CDN-Real-IP,CF-Connecting-IP',
       clear_cdn_origin_verify_token: false,
     })
-    message.info('已切换为「CDN 私有回源头验证（cdn 模式）」，请填写或生成密钥并同步到阿里云 DCDN 回源头 X-CDN-Origin-Verify')
+    appMessage.info('已切换为「CDN 私有回源头验证（cdn 模式）」，请填写或生成密钥并同步到阿里云 DCDN 回源头 X-CDN-Origin-Verify')
   }
 
   const generateOriginVerifyToken = () => {
@@ -334,11 +334,11 @@ export default function AdminOperationLogsPage() {
     ipForm.setFieldsValue({ cdn_origin_verify_token: token, clear_cdn_origin_verify_token: false })
     if (navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(token).then(
-        () => message.success('已生成 64 位随机密钥并复制到剪贴板，请配置到 DCDN 回源头 X-CDN-Origin-Verify'),
-        () => message.success('已生成 64 位随机密钥，请复制后配置到 DCDN 回源头 X-CDN-Origin-Verify'),
+        () => appMessage.success('已生成 64 位随机密钥并复制到剪贴板，请配置到 DCDN 回源头 X-CDN-Origin-Verify'),
+        () => appMessage.success('已生成 64 位随机密钥，请复制后配置到 DCDN 回源头 X-CDN-Origin-Verify'),
       )
     } else {
-      message.success('已生成 64 位随机密钥，请复制后配置到 DCDN 回源头 X-CDN-Origin-Verify')
+      appMessage.success('已生成 64 位随机密钥，请复制后配置到 DCDN 回源头 X-CDN-Origin-Verify')
     }
   }
 
@@ -358,10 +358,10 @@ export default function AdminOperationLogsPage() {
         cdn_origin_verify_token: tokenInput || undefined,
         clear_cdn_origin_verify_token: Boolean(values.clear_cdn_origin_verify_token),
       })
-      message.success('真实 IP 解析配置已保存并立即生效')
+      appMessage.success('真实 IP 解析配置已保存并立即生效')
       await loadIpPanel()
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '保存真实 IP 配置失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '保存真实 IP 配置失败')
     } finally {
       setIpSaving(false)
     }
@@ -373,7 +373,7 @@ export default function AdminOperationLogsPage() {
     try {
       setSelected(await operationLogsApi.get(item.id))
     } catch (err) {
-      message.error(err instanceof ApiError ? String(err.detail) : '加载日志详情失败')
+      appMessage.error(err instanceof ApiError ? String(err.detail) : '加载日志详情失败')
     } finally {
       setDetailLoading(false)
     }
